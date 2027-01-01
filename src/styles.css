@@ -76,6 +76,7 @@ h1 { margin: 7px 0 5px; font-size: clamp(24px, 3.2vw, 32px); letter-spacing: -.0
 .editor-mount { height: clamp(255px, calc(100dvh - 375px), 690px); min-width: 0; }
 .editor-mount .cm-editor { height: 100%; max-width: 100%; }
 .editor-mount .cm-scroller { min-width: 0; max-width: 100%; overflow: auto; }
+.editor-mount .cm-cursorLayer { right: 0; overflow-x: clip; }
 .hud { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; background: #1b1b24; min-height: 64px; padding: 9px 13px; border-block: 1px solid #2b2c37; }
 .hud-active { background: #231d31; border-color: #423451; }
 .hud-summary { display: flex; align-items: center; gap: 9px; min-width: 0; font-size: 12px; }

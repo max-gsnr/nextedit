@@ -46,7 +46,7 @@ describe('accepted AST predictions on custom TypeScript', () => {
       'id: number', 'id: number, process: () => void', ['TODO: provide process']],
     ['generate a return value allowed by the function signature',
       'type QueueState = "pending" | "done";\nfunction statusCode(state: QueueState): 200 | 404 { switch (state) { case "pending": return 200; case "done": return 404; } }',
-      '| "done"', '| "done" | "paused"', ['return 200;']],
+      '| "done"', '| "done" | "paused"', ['/* TODO: choose a value for "paused" */ return 200;']],
     ['generate a break if the switch continues to a shared return',
       'type QueueState = "pending" | "done";\nfunction statusCode(state: QueueState): 200 | 404 { let code: 200 | 404 = 200; switch (state) { case "pending": code = 404; break; case "done": code = 200; break; } return code; }',
       '| "done"', '| "done" | "paused"', ['/* TODO: handle "paused" */ break;']],
@@ -64,7 +64,7 @@ const expected = [
   { rule: 'field-added', lines: [12, 19, 24, 32], remove: '', insert: ['  role: "member",\n', '    role: "member",\n', '    role: "member",\n', '    role: "member",\n'] },
   { rule: 'parameter-added', lines: [6, 7, 8], remove: '', insert: [', "USD"', ', "USD"', ', "USD"'] },
   { rule: 'parameter-renamed', lines: [4, 7, 11], remove: 'userId', insert: ['accountId', 'accountId', 'accountId'] },
-  { rule: 'switch-case', lines: [11, 22], remove: '', insert: ['    case "cancelled":\n      return "Cancelled";\n', '    case "cancelled":\n      /* TODO: choose a value for "cancelled" */ return "amber";\n'] },
+  { rule: 'switch-case', lines: [11, 22], remove: '', insert: ['    case "cancelled":\n      /* TODO: choose a value for "cancelled" */ return "Cancelled";\n', '    case "cancelled":\n      /* TODO: choose a value for "cancelled" */ return "amber";\n'] },
   { rule: 'field-renamed', lines: [8, 13, 19], remove: 'timeoutMs', insert: ['requestTimeoutMs', 'requestTimeoutMs', 'requestTimeoutMs'] },
 ]
 

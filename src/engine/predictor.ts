@@ -272,21 +272,22 @@ function enclosingFunction(node: ts.Node): ts.SignatureDeclaration | undefined {
 
 function caseReturn(sibling: ts.CaseClause | undefined, value: string, owner: ts.SignatureDeclaration | undefined, checker: ts.TypeChecker) {
   if (endsWithBreak(sibling)) return `/* TODO: handle ${JSON.stringify(value)} */ break;`
+  const placeholder = `/* TODO: choose a value for ${JSON.stringify(value).replaceAll('*/', '*\\/')} */`
   const expression = sibling?.statements.find(ts.isReturnStatement)?.expression
   if (owner?.type) {
     const type = checker.getTypeFromTypeNode(owner.type)
     if (type.flags & ts.TypeFlags.Void) return 'return;'
     if (!(type.flags & ts.TypeFlags.String) || !expression || !ts.isStringLiteral(expression)) {
-      return `return ${defaultFor(type, checker, sibling ?? owner) ?? valueNeeded(`handle ${JSON.stringify(value)}`)};`
+      return `${placeholder} return ${defaultFor(type, checker, sibling ?? owner) ?? valueNeeded(`handle ${JSON.stringify(value)}`)};`
     }
   }
   if (expression && ts.isStringLiteral(expression) && sibling && ts.isStringLiteral(sibling.expression)) {
     const label = value.replace(/^./, (first) => first.toUpperCase())
-    if (expression.text.toLowerCase() === sibling.expression.text.toLowerCase()) return `return ${JSON.stringify(label)};`
-    return `/* TODO: choose a value for ${JSON.stringify(value)} */ return ${expression.getText()};`
+    const result = expression.text.toLowerCase() === sibling.expression.text.toLowerCase() ? JSON.stringify(label) : expression.getText()
+    return `${placeholder} return ${result};`
   }
-  if (expression && (expression.kind === ts.SyntaxKind.TrueKeyword || expression.kind === ts.SyntaxKind.FalseKeyword)) return 'return false;'
-  if (expression && ts.isNumericLiteral(expression)) return `/* TODO: choose a value for ${JSON.stringify(value)} */ return ${expression.getText()};`
+  if (expression && (expression.kind === ts.SyntaxKind.TrueKeyword || expression.kind === ts.SyntaxKind.FalseKeyword)) return `${placeholder} return false;`
+  if (expression && ts.isNumericLiteral(expression)) return `${placeholder} return ${expression.getText()};`
   return `/* TODO: handle ${JSON.stringify(value)} */ break;`
 }
 

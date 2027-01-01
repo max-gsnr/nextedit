@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Compartment, EditorState } from '@codemirror/state'
+import { EditorState } from '@codemirror/state'
 import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { bracketMatching, indentOnInput } from '@codemirror/language'
@@ -85,8 +85,6 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
   useLayoutEffect(() => {
     const historyLog = new EditHistory()
     const requests = new PredictionRequests()
-    const lineWrapping = new Compartment()
-    const narrowScreen = window.matchMedia('(max-width: 480px)')
     let dismissed: PredictedHunk[] = []
     let frame = 0
     let active = true
@@ -121,7 +119,7 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
           lineNumbers(), highlightActiveLineGutter(), highlightActiveLine(), drawSelection(), history(),
           indentOnInput(), bracketMatching(), javascript({ typescript: true }),
           keymap.of([...defaultKeymap, ...historyKeymap]), ghostDiffExtension, editorTheme,
-          lineWrapping.of(narrowScreen.matches ? EditorView.lineWrapping : []),
+          EditorView.lineWrapping,
           EditorView.contentAttributes.of({ 'aria-label': `TypeScript editor for ${scenario.title}`, spellcheck: 'false' }),
           EditorView.updateListener.of((update) => {
             const field = update.state.field(ghostState)
@@ -166,10 +164,6 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
         ],
       }),
     })
-    function updateLineWrapping(event: MediaQueryListEvent) {
-      editor.dispatch({ effects: lineWrapping.reconfigure(event.matches ? EditorView.lineWrapping : []) })
-    }
-    narrowScreen.addEventListener('change', updateLineWrapping)
     view.current = editor
     refreshEngine.current = () => {
       dismissed = []
@@ -179,7 +173,6 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
     }
     return () => {
       active = false
-      narrowScreen.removeEventListener('change', updateLineWrapping)
       requests.cancel()
       cancelAnimationFrame(frame)
       editor.destroy()
