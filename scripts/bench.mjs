@@ -64,13 +64,14 @@ for (const lines of [1000, 3000]) {
   if (process.env.BENCH_STRUCTURAL) {
     const pivot = Math.floor(lines / 2)
     const statement = `const item${pivot}: Item = { count: measure(${pivot}) };`
+    const identifierSuffix = (j) => j < 0 ? `Warmup${-j}` : j
     measure(`${lines} lines / moving declaration`, (j) => {
       const current = after.replace(statement, '')
-      const moved = `const replacement${j}: Item = { count: measure(${j}) };\n`
+      const moved = `const replacement${identifierSuffix(j)}: Item = { count: measure(${j}) };\n`
       const at = j % 2 ? current.indexOf('const item0') : current.length
       return [before, current.slice(0, at) + '\n' + moved + current.slice(at)]
     }, run)
-    measure(`${lines} lines / broad paste`, (j) => [before, after.replaceAll('measure(', `measure${j}(`)], run)
+    measure(`${lines} lines / broad paste`, (j) => [before, after.replaceAll('measure(', `measure${identifierSuffix(j)}(`)], run)
   }
 }
 
