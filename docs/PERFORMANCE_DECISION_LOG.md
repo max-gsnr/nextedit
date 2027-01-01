@@ -100,3 +100,106 @@ Next experiments, in priority order:
 5. **Bound rendering under huge output.** Virtualize suggestion panels or defer offscreen decorations if Chromium shows rendering dominates; keep navigation/acceptance semantics intact. Deliberately limiting generated hunks changes the feature and is not a like-for-like speedup.
 
 These experiments remain open. The measured data rule out 100× for the tested large distinct edits **if** the full parser stays on every request at the observed cost; they do not rule out meaningful further improvements.
+
+## Round 2 — removing full parsing and repeated tree walks
+
+Round 2 supersedes the full-reparse assumption for **localized edits on large documents**. It still makes no universal optimality claim. Reproduce the comparison with Node 24.24.0, the lockfile dependencies installed, and Git available:
+
+```sh
+BENCH_CPU=1 npm run --silent perf:audit
+```
+
+Use an allowed CPU number on Linux; omit `BENCH_CPU` to run without `taskset`. After an initial `npm ci`, this one command builds production, reconstructs the original and round-one engines and rejected candidates from repository-local patches (no Git history or network needed), checks decision parity, and emits JSON with per-run latency, p95 bounds, worker round trips, attribution profiles, and bundle bytes. It runs five repetitions each for original, round one and final, three for each experimental variant, plus separately instrumented runs. A shorter wiring check is `npm run --silent perf:audit -- --quick`; its timings are not comparable with the full runs.
+
+The Node audit compares **every hunk field and syntax count**, not just checksums. Its deterministic corpus includes built-in accept chains, repeat/unchanged inputs, scope changes, added and deleted statements, invalid edits and recovery, Unicode and offsets, CRLF, and 1,000-/3,000-line documents. The reference is the pre-optimization predictor. The test suite independently checks accepted TypeScript with the strict checker and validates one large undo/recovery sequence. Neither finite test set proves all possible TypeScript documents equivalent; rerun both if the compiler version or engine changes.
+
+### Tail diagnosis
+
+Round one's single 38.75 → 44.24 ms comparison was not sufficient to diagnose a regression or its cause. Repetitions and a separate `PerformanceObserver` run test that claim. The observer records whether an individual sample overlaps a V8 GC event. A larger young-generation heap is a diagnostic intervention, not a product fix: it changes memory use and is not under the browser application's control. GC overlaps support GC as one contributor; they cannot assign an exact fraction of a wall-clock tail to garbage collection or exclude V8 optimization and host scheduling. The shipped fix reduces work at the source rather than relying on a V8 flag.
+
+In paired instrumented round-one runs on CPU 3, the 1,000-line p95 was **44,832.029 µs** with default V8 settings and **39,768.725 µs** with `--max-semi-space-size=64`. Both runs saw 47/160 samples overlap GC and 9/9 samples at or above p95 overlap GC. These counts show an association and the heap change did not eliminate it. A same-core instrumented final run saw GC overlap fall to 30/160 samples and 8/9 tail samples; it was a separate process and not the basis for the headline p95 comparison.
+
+### Experiment decisions
+
+| Attempt and goal | Problem / comparison | Reason and disposition | What could go wrong | Remedy |
+|---|---|---|---|---|
+| A. Incrementally parse the previous current document. | A distinct edit reparsed all current text. Compare round one with `incremental.patch`, which uses the core update unconditionally when the anchor is unchanged. | `ts.updateSourceFile` uses the actual TypeScript parser and computes the changed range in UTF-16 units with constant extra memory. **Keep for large localized edits only**, in combination with B; it did not establish a consistent win on small edits. | V8 retains a previous AST; wide edits can invalidate most nodes; parser mutates the previous tree. | Hold at most one current tree; never pass it to the baseline snapshot; discard the previous tree before update; fall back for a new anchor, <32,768 code units, or a changed range wider than one third of current text. Cold edits still parse normally. Re-run differential tests on TypeScript upgrades. |
+| B. Reuse structural indexes of unchanged top-level statements. | Even with incremental parse, the current index visited every AST node. Compare `statement-reuse.patch` against A; this variant applies the reuse to all inputs. | Use the exact statement identity supplied by TypeScript, not text hashes. Keep on large inputs with A. Relative declaration paths, candidate order, and current hunk locations are recomputed when aggregating. | Fresh per-statement maps/arrays add overhead on small or cold inputs; namespace scope, sibling order and offsets may change even if nodes are reused. | Preserve the original single traversal for small files; use weak keys from only the last index; rebuild relative-path prefixes and interface grouping for each current tree. Never cache checker symbols or semantic results across revisions. |
+| C. Move prediction work off the main thread. | Prototype sends both input strings and returns real hunks via Node `worker_threads` `postMessage`; also measure echo and same-process synchronous prediction. | **Do not ship a worker yet.** It moves compute off the caller but adds a cold start and transfer/scheduling cost; this was not a browser input-to-paint measurement. The editor requires a synchronous final-accept result to make baseline advancement part of the same undoable transaction. | Async predictions can land after undo, switching drawers/scenarios, or later edits; a worker-only predictor would force asynchronous accept or duplicate parsing. | If browser traces justify it, version and cancel obsolete work, send incremental changes, and design explicit undoable acceptance reconciliation. Keep small edits synchronous; measure input-to-paint separately from time to first usable suggestion. |
+| D. Cache the declared type used to format each added field within one prediction. | A type lookup ran at every affected object. Compare `field-types.patch` against the final engine. | **Do not ship on current evidence.** It adds a map lookup per hunk to replace a checker query that TypeScript can already memoize, and still needs location-dependent defaults for enums and guest contexts. | Maps add allocations; a larger change that caches the rendered default can silently emit a wrong enum qualification or role. | If this lookup dominates a real trace, cache the type only, retain per-location defaults, and require repeatable p95 and median improvements (not a one-run win). |
+
+The 32 Ki code-unit/one-third gates are conservative workload boundaries, not proven crossover constants. The benchmark favors a highly reusable history: the declaration edit is already present and each sample changes a trailing comment. A large paste and the first edit after changing anchors still reparse. A broad edit with many hunks still spends most of its time outside parsing. Tree-sitter and a Rust/WASM lexer cannot replace the contextual checks without implementing TypeScript name and type resolution; no second grammar/runtime was introduced. On this evidence, changing CodeMirror rendering or limiting emitted hunks was not justified by the engine-only benchmark.
+
+### Experimental variant timings
+
+The following screens (160 samples each) report **median / p95 in µs**. A/B show a repeat screen of each variant; A ran on CPU 0, B and D on CPU 2. Treat small differences across CPUs or processes as inconclusive. An earlier CPU 2 screen of both A and B produced 1,000-line medians of 16,851.02 / 7,919.39 µs and 3,000-line medians of 53,093.87 / 36,510.12 µs respectively. The five final runs below, not the screens, are the adoption check.
+
+| Workload | A: incremental everywhere | B: A + index reuse everywhere | D: final + field type cache |
+|---|---:|---:|---:|
+| Interface field | 1,097.08 / 3,855.27 | 1,076.18 / 3,507.81 | 1,036.82 / 4,282.06 |
+| Function signature | 746.18 / 2,048.99 | 625.23 / 2,524.11 | 870.30 / 3,335.77 |
+| Parameter rename | 505.40 / 4,866.21 | 499.32 / 4,026.62 | 514.40 / 3,651.61 |
+| Union & switch | 392.59 / 2,945.26 | 290.55 / 1,848.45 | 248.62 / 1,754.60 |
+| Property rename | 340.95 / 1,529.48 | 335.49 / 1,786.75 | 333.50 / 2,067.66 |
+| 20-keystroke burst | 6,411.62 / 42,108.89 | 6,147.67 / 40,081.15 | 6,030.88 / 37,344.70 |
+| 1,000-line prediction | 8,710.35 / 18,919.07 | 7,887.29 / 16,977.22 | 7,190.77 / 16,646.91 |
+| 3,000-line prediction | 39,433.97 / 66,878.75 | 29,757.92 / 37,682.41 | 38,630.38 / 69,555.95 |
+
+Worker prototype, final engine, CPU 0: cold startup was **281,325.759 µs** including module imports and the first echo. Each row uses 160 post-warmup requests and checks equality with synchronous results. The differences are not assigned entirely to serialization: they include transfer, scheduling and two V8 instances. Echo sends input strings without large hunk output. Values are **median / p95 in µs**.
+
+| Workload | Synchronous | Worker round trip | Worker compute | Round trip minus compute | Echo |
+|---|---:|---:|---:|---:|---:|
+| Demo | 772.657 / 2,082.624 | 948.162 / 3,259.454 | 744.047 / 2,133.684 | 102.871 / 1,562.078 | 108.537 / 7,272.659 |
+| 1,000 lines | 7,382.461 / 18,008.352 | 8,392.131 / 21,893.975 | 7,191.187 / 19,701.305 | 1,169.890 / 3,394.346 | 121.772 / 255.113 |
+| 3,000 lines | 32,212.715 / 68,137.986 | 35,869.404 / 72,542.738 | 32,298.450 / 65,812.203 | 3,812.768 / 6,851.186 | 519.577 / 828.915 |
+
+### Five-run adoption check
+
+CPU 1, five fresh Node processes per engine. Original and final were interleaved; round one was measured in a separate five-run series before changing the predictor. Each cell is the median of that metric across runs: **median µs / mean µs / p95 µs / ops/sec**. The parse-only control always calls the full parser, not the new incremental path. Counts matched on all 15 runs.
+
+| Workload | Original | Round one | Final | Original / final median |
+|---|---:|---:|---:|---:|
+| Interface field | 923.292 / 1,683.204 / 4,632.066 / 594.105 | 804.738 / 1,635.416 / 4,320.529 / 611.465 | 988.205 / 1,986.817 / 5,259.249 / 503.318 | 0.93× |
+| Function signature | 696.356 / 1,260.735 / 3,423.965 / 793.188 | 628.871 / 1,256.038 / 3,104.120 / 796.154 | 666.286 / 1,208.516 / 3,079.016 / 827.461 | 1.05× |
+| Parameter rename | 459.941 / 1,534.816 / 4,085.507 / 651.544 | 566.575 / 1,730.094 / 6,283.693 / 578.003 | 750.666 / 1,651.462 / 5,165.168 / 605.524 | 0.61× |
+| Union & switch | 332.357 / 911.578 / 2,311.305 / 1,096.999 | 286.235 / 1,099.946 / 2,036.202 / 909.136 | 274.278 / 880.795 / 2,130.491 / 1,135.338 | 1.21× |
+| Property rename | 452.608 / 1,095.389 / 2,596.017 / 912.918 | 398.456 / 927.628 / 2,641.588 / 1,078.018 | 371.188 / 818.273 / 2,469.645 / 1,222.086 | 1.22× |
+| 20-keystroke burst | 7,915.411 / 14,972.348 / 46,511.378 / 66.790 | 6,708.774 / 13,043.475 / 41,389.078 / 76.667 | 7,783.054 / 14,309.844 / 52,776.529 / 69.882 | 1.02× |
+| 1,000 lines / prediction | 27,752.486 / 29,816.124 / 45,828.686 / 33.539 | 16,793.725 / 23,972.330 / 50,981.950 / 41.715 | 7,684.863 / 10,879.428 / 20,558.931 / 91.917 | 3.61× |
+| 1,000 lines / parse only | 4,903.485 / 4,948.915 / 5,470.238 / 202.064 | 5,085.230 / 5,308.962 / 5,747.551 / 188.361 | 4,834.478 / 4,959.254 / 5,547.980 / 201.643 | 1.01× |
+| 3,000 lines / prediction | 93,725.432 / 104,984.323 / 174,472.543 / 9.525 | 62,308.766 / 73,516.962 / 130,770.143 / 13.602 | 34,831.006 / 34,122.931 / 50,698.873 / 29.306 | 2.69× |
+| 3,000 lines / parse only | 15,890.293 / 17,170.496 / 28,252.545 / 58.239 | 16,187.454 / 16,743.805 / 17,750.678 / 59.724 | 15,748.992 / 17,242.698 / 22,079.209 / 57.996 | 1.01× |
+| Repeat exact pair | 350.874 / 794.661 / 1,627.003 / 1,258.398 | 0.495 / 0.807 / 0.841 / 1,239,800.702 | 0.428 / 0.616 / 0.776 / 1,622,438.322 | 819.80× |
+| Identical input | 0.171 / 0.256 / 0.279 / 3,905,925.777 | 0.131 / 0.161 / 0.230 / 6,197,010.717 | 0.111 / 0.135 / 0.213 / 7,389,139.811 | 1.54× |
+
+The **1,000-line p95** passed the specific adoption gate: the slowest final p95 was below the fastest original and the fastest round-one p95. It was also below both single-run figures from round one. The data do **not** establish zero regressions for all workloads: in this sequence, Interface field and Parameter rename had worse final medians than the original; the burst's final median improved slightly over the original but its p95 was higher. The large-file branch does not execute for these small inputs.
+
+As a check against workload order, five fresh CPU 1 processes per revision also ran **Parameter rename alone** (`BENCH_ONLY='Parameter rename' BENCH_SAMPLES=400`). The median-of-medians reversed the full-suite result: original **647.667 µs**, round one **540.357 µs**, final **550.281 µs**; median p95 was **3,857.095 / 3,250.462 / 3,460.199 µs** respectively. This weakens the claim that the full-suite slowdown versus the original is intrinsic to that edit, but final p95 remained above round one in the isolated comparison. Treat the small-workload results as mixed, not as a blanket guarantee.
+
+| 1,000-line p95, µs | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Median | Min | Max |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Original | 64,287.413 | 45,828.686 | 39,794.302 | 54,803.588 | 45,385.734 | 45,828.686 | 39,794.302 | 64,287.413 |
+| Round one | 30,883.158 | 33,504.175 | 54,372.997 | 50,981.950 | 56,602.310 | 50,981.950 | 30,883.158 | 56,602.310 |
+| Final | 20,558.931 | 16,669.610 | 27,911.661 | 24,882.333 | 16,904.310 | 20,558.931 | 16,669.610 | 27,911.661 |
+
+Production JS: **665,293 raw / 221,466 gzip bytes initial**; **3,610,022 raw / 1,035,458 gzip bytes lazy**. The compiler chunk grew by 1,239 raw bytes / 587 gzip bytes versus round one; the initial chunk stayed the same size raw.
+
+### Remaining work and the limit of the claim
+
+The profiler below uses exclusive buckets assigned by sampled stack ownership in separate CPU 0 processes. It covers 160 warm steady-state predictions after 30 warmups. Sampled time is not the same as benchmark wall time, and a stack category is not a causal allocation profile. Even eliminating the current parser/diff category entirely would leave about 90% of sampled time in these workloads. There is no machine-independent microsecond floor: the defensible constraints are the work that must still occur to preserve today’s behavior. Localized edits can reuse syntax, but a global edit can change every semantic match, and sending or producing N hunks already takes work proportional to N.
+
+### Per-hot-spot summary
+
+Shares are **1,000 lines / 3,000 lines** of attributed profile duration. No exact zero-headroom claim is made for untested optimizations.
+
+| Hot spot | Sampled share | Attempt and disposition | Remaining constraint / credible next check |
+|---|---:|---|---|
+| Current parser and change range | 9.81% / 9.56% | A kept behind the large/local-edit gate; ungated 1,000-line screen 8,710.35 µs median, down from round one's five-run 16,793.72 µs. | The predictor receives strings and must discover the changed range; worst-case O(text length) comparison. CodeMirror change ranges could remove that scan in the app, not syntax validation or reparse after a whole-file replacement. |
+| AST candidate indexing and interface grouping | 7.17% / 9.78% | B kept behind the large-file gate. CPU 2 screening at 3,000 lines: 53,093.87 → 36,510.12 µs median for A → B. | Every reused statement may move; merge in source order with correct declaration paths and scopes. A different index representation or targeted querying may reduce this further. |
+| Program creation and syntax diagnostics | 1.15% / 0.73% | A keeps TypeScript’s parser; round one's lazy checker is retained. No new program-reuse path shipped. | A syntactically invalid current document must still report diagnostics. Versus a faster program host or a versioned language service, the measured share bounds the upside of eliminating this bucket alone. |
+| Checking, binding and object matching | 31.10% / 32.19% | D lookup cache rejected: 3,000-line screen 38,630.38 µs median and 69,555.95 µs p95; it does not show a stable win. | An interface/alias or enclosing scope edit can invalidate contextual types across the file. Reusing semantic results requires a dependency-aware checker or a proved syntactic subset with fallback. |
+| Hunk construction and formatting | 14.52% / 15.06% | D preserves per-object formatting; caching the full default was not safe to generalize to context-sensitive enum/guest choices. | Each hunk needs exact offsets/replacement content, so producing N hunks is Ω(N); streaming or virtualization could improve paint but would not eliminate this engine work. |
+| GC and memory churn | 21.60% / 19.97% | Reduced parsing/index work kept. Raising young-generation size 1,000-line p95 44,832.029 → 39,768.725 µs, with 9/9 tail samples overlapping GC both times; flag rejected for production. | Allocation/GC variance remains in both versions; a heap/retention trace is required to justify a different data shape or cache policy. |
+| Rule dispatch, allocation and unclassified predictor work | 7.95% / 8.38% | Round-one exact-pair cache and declaration gates retained. No new unsafe text-only shortcut. | Cannot skip pending rules solely because the most recent edit is in trivia: the original baseline delta may still imply hunks. Finer sampling can identify any substantial residual bucket. |
+| Harness and other sampled time | 6.70% / 4.34% | Separated from predictor attribution, not treated as removable engine cost. | Clock/profiler overhead, engine/runtime scheduling and input setup affect measurements. Chrome input-to-paint and rendering were not measured. |
+| Main-thread placement / worker IPC | Not in synchronous profile | C rejected for production: 1,000-line median 7,382.461 µs direct vs 8,392.131 µs end-to-end worker; latter frees compute time on caller. | Offloading cannot remove the computation and needs result transfer/versioning and an undo-safe final acceptance path. A browser trace could still justify selectively offloading large documents. |

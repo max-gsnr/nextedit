@@ -1,0 +1,43 @@
+diff --git a/src/engine/predictor.ts b/src/engine/predictor.ts
+index 21ab4a4..270fd05 100644
+--- a/src/engine/predictor.ts
++++ b/src/engine/predictor.ts
+@@ -163,14 +163,14 @@ function valueNeeded(label: string) {
+ const indentAt = (code: string, pos: number) => code.slice(code.lastIndexOf('\n', pos - 1) + 1, pos).match(/^\s*/)?.[0] ?? ''
+ const nameOf = (name: ts.PropertyName) => ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : undefined
+
+-function objectInsertion(obj: ts.ObjectLiteralExpression, field: ts.PropertySignature, code: string, checker: ts.TypeChecker) {
++function objectInsertion(obj: ts.ObjectLiteralExpression, field: ts.PropertySignature, fieldType: ts.Type, code: string, checker: ts.TypeChecker) {
+   const close = obj.end - 1
+   const context: string[] = []
+   for (let parent = obj.parent; parent; parent = parent.parent) {
+     if (ts.isVariableDeclaration(parent) || ts.isFunctionDeclaration(parent)) context.push(parent.name?.getText() ?? '')
+   }
+   const name = field.name.getText()
+-  const value = defaultFor(checker.getTypeAtLocation(field), checker, obj, name, context.join(' ')) ?? valueNeeded(`provide ${name}`)
++  const value = defaultFor(fieldType, checker, obj, name, context.join(' ')) ?? valueNeeded(`provide ${name}`)
+   const prop = `${name}: ${value}`
+   const last = obj.properties.at(-1)
+   const closeStart = code.lastIndexOf('\n', close - 1) + 1
+@@ -488,6 +488,7 @@ export function predict(anchor: string, code: string): Prediction {
+         && oldFields.indexOf(removed[0]) === newFields.indexOf(added[0])
+         && removed[0].type?.getText() === added[0].type?.getText()
+       if (!added.length && !removed.length) continue
++      const fieldTypes = new Map<ts.PropertySignature, ts.Type>()
+       for (const obj of currentIndex.objects) {
+         if (!matchesObject(obj, symbol, checker)) continue
+         const missing = added.filter((field) => !obj.properties.some((prop) => prop.name && nameOf(prop.name) === nameOf(field.name)))
+@@ -507,7 +508,12 @@ export function predict(anchor: string, code: string): Prediction {
+             continue
+           }
+           for (const field of missing.filter((field) => !field.questionToken).slice(0, 1)) {
+-            const { from, to, insert } = objectInsertion(obj, field, code, checker)
++            let type = fieldTypes.get(field)
++            if (!type) {
++              type = checker.getTypeAtLocation(field)
++              fieldTypes.set(field, type)
++            }
++            const { from, to, insert } = objectInsertion(obj, field, type, code, checker)
+             add(from, to, insert, `Add ${nameOf(field.name)} to ${current.name.text}`, 'field-added')
+           }
+         }

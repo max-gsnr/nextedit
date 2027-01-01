@@ -1,0 +1,96 @@
+diff --git b/src/engine/predictor.ts a/src/engine/predictor.ts
+index 21ab4a4..fbb3332 100644
+--- b/src/engine/predictor.ts
++++ a/src/engine/predictor.ts
+@@ -24,33 +24,6 @@ export interface Prediction {
+
+ const fileName = 'file.ts'
+ const parse = (code: string) => ts.createSourceFile(fileName, code, ts.ScriptTarget.Latest, true)
+-const incrementalMinLength = 32_768
+-let lastSource: { anchor: string; file: ts.SourceFile } | undefined
+-
+-function textChangeRange(previous: string, current: string) {
+-  const limit = Math.min(previous.length, current.length)
+-  let start = 0
+-  while (start < limit && previous.charCodeAt(start) === current.charCodeAt(start)) start++
+-  let oldEnd = previous.length
+-  let newEnd = current.length
+-  while (oldEnd > start && newEnd > start && previous.charCodeAt(oldEnd - 1) === current.charCodeAt(newEnd - 1)) {
+-    oldEnd--
+-    newEnd--
+-  }
+-  return ts.createTextChangeRange(ts.createTextSpan(start, oldEnd - start), newEnd - start)
+-}
+-
+-function parseCurrent(anchor: string, code: string) {
+-  const previous = lastSource?.anchor === anchor ? lastSource.file : undefined
+-  lastSource = undefined
+-  if (code.length < incrementalMinLength) return parse(code)
+-  const change = previous && textChangeRange(previous.text, code)
+-  const file = previous && change && Math.max(change.span.length, change.newLength) <= code.length / 3
+-    ? ts.updateSourceFile(previous, code, change)
+-    : parse(code)
+-  lastSource = { anchor, file }
+-  return file
+-}
+ const options = { noLib: true, noResolve: true, target: ts.ScriptTarget.Latest }
+ const libName = 'nextedit-lib.d.ts'
+ const lib = ts.createSourceFile(libName, 'interface Array<T> { length: number; [index: number]: T }\ninterface ReadonlyArray<T> { readonly length: number; readonly [index: number]: T }', ts.ScriptTarget.Latest, true)
+@@ -266,7 +239,7 @@ function objectPropertyRange(obj: ts.ObjectLiteralExpression, index: number, cod
+
+ type RenameDeclaration = ts.InterfaceDeclaration | ts.TypeAliasDeclaration | ts.FunctionDeclaration | ts.VariableDeclaration
+
+-function collectIndex(root: ts.Node, references: boolean) {
++function indexSource(file: ts.SourceFile, references: boolean) {
+   const declarations = new Map<string, RenameDeclaration>()
+   const fieldDeclarations: (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[] = []
+   const functions: ts.FunctionDeclaration[] = []
+@@ -320,37 +293,8 @@ function collectIndex(root: ts.Node, references: boolean) {
+       path.length -= 2
+     })
+   }
+-  walk(root)
+-  return { declarations, fieldDeclarations, functions, aliases, identifiers, objects, accesses, calls, switches, literals }
+-}
+-
+-type AstIndex = ReturnType<typeof collectIndex>
+-const candidateLists = ['fieldDeclarations', 'functions', 'aliases', 'identifiers', 'objects', 'accesses', 'calls', 'switches', 'literals'] as const
+-let statementIndices = new WeakMap<ts.Node, AstIndex>()
+-
+-function indexSource(file: ts.SourceFile, references: boolean) {
+-  if (!references || file.text.length < incrementalMinLength) {
+-    if (references) statementIndices = new WeakMap()
+-    const index = collectIndex(file, references)
+-    return { ...index, interfaces: interfaceFields(file, index.fieldDeclarations) }
+-  }
+-  const index = collectIndex(file.endOfFileToken, true)
+-  const next = new WeakMap<ts.Node, AstIndex>()
+-  let position = 0
+-  ts.forEachChild(file, (statement) => {
+-    const prefix = `${statement.kind}/${position++}`
+-    const item = statementIndices.get(statement) ?? collectIndex(statement, true)
+-    next.set(statement, item)
+-    for (const [path, declaration] of item.declarations) {
+-      index.declarations.set(path ? `${prefix}/${path}` : prefix, declaration)
+-    }
+-    for (const key of candidateLists) {
+-      const output: ts.Node[] = index[key]
+-      for (const node of item[key]) output.push(node)
+-    }
+-  })
+-  statementIndices = next
+-  return { ...index, interfaces: interfaceFields(file, index.fieldDeclarations) }
++  walk(file)
++  return { declarations, interfaces: interfaceFields(file, fieldDeclarations), functions, aliases, identifiers, objects, accesses, calls, switches, literals }
+ }
+
+ function renameShape(node: RenameDeclaration) {
+@@ -429,7 +373,7 @@ export function predict(anchor: string, code: string): Prediction {
+     const totalMs = performance.now() - start
+     return { hunks, parseMs: 0, predictMs: totalMs, totalMs, syntaxIssues: cachedPrediction.syntaxIssues }
+   }
+-  const after = parseCurrent(anchor, code)
++  const after = parse(code)
+   const program = programFor(after)
+   const syntaxIssues = program.getSyntacticDiagnostics(after).length
+   const parsed = performance.now()

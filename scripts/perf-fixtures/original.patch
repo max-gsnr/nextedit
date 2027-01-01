@@ -1,0 +1,288 @@
+diff --git a/src/engine/predictor.ts b/src/engine/predictor.ts
+index fbb3332..8b35500 100644
+--- a/src/engine/predictor.ts
++++ b/src/engine/predictor.ts
+@@ -64,7 +64,7 @@ function declarationKey(node: ts.Node, name: string) {
+   return parts.join('/')
+ }
+
+-function interfaceFields(file: ts.SourceFile, declarations: readonly (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[]) {
++function interfaceFields(file: ts.SourceFile) {
+   const groups = new Map<string, { declaration: ts.InterfaceDeclaration | ts.TypeAliasDeclaration; fields: Map<string, ts.PropertySignature> }>()
+   const scopeKeys = new Map<ts.Node, string>([[file, '']])
+   function scopeKey(node: ts.Node): string {
+@@ -76,6 +76,8 @@ function interfaceFields(file: ts.SourceFile, declarations: readonly (ts.Interfa
+     scopeKeys.set(node, key)
+     return key
+   }
++  const declarations = collect(file, (node): node is ts.InterfaceDeclaration | ts.TypeAliasDeclaration =>
++    ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) && ts.isTypeLiteralNode(node.type))
+   for (const declaration of declarations) {
+     const key = `${scopeKey(declaration.parent)}:${declaration.name.text}`
+     let group = groups.get(key)
+@@ -239,62 +241,16 @@ function objectPropertyRange(obj: ts.ObjectLiteralExpression, index: number, cod
+
+ type RenameDeclaration = ts.InterfaceDeclaration | ts.TypeAliasDeclaration | ts.FunctionDeclaration | ts.VariableDeclaration
+
+-function indexSource(file: ts.SourceFile, references: boolean) {
++function namedDeclarations(file: ts.SourceFile) {
+   const declarations = new Map<string, RenameDeclaration>()
+-  const fieldDeclarations: (ts.InterfaceDeclaration | ts.TypeAliasDeclaration)[] = []
+-  const functions: ts.FunctionDeclaration[] = []
+-  const aliases: ts.TypeAliasDeclaration[] = []
+-  const identifiers: ts.Identifier[] = []
+-  const objects: ts.ObjectLiteralExpression[] = []
+-  const accesses: ts.PropertyAccessExpression[] = []
+-  const calls: ts.CallExpression[] = []
+-  const switches: ts.SwitchStatement[] = []
+-  const literals: ts.StringLiteral[] = []
+-  const path: number[] = []
+-  function walk(node: ts.Node) {
+-    switch (node.kind) {
+-      case ts.SyntaxKind.InterfaceDeclaration:
+-        fieldDeclarations.push(node as ts.InterfaceDeclaration)
+-        break
+-      case ts.SyntaxKind.TypeAliasDeclaration: {
+-        const alias = node as ts.TypeAliasDeclaration
+-        aliases.push(alias)
+-        if (ts.isTypeLiteralNode(alias.type)) fieldDeclarations.push(alias)
+-        break
+-      }
+-      case ts.SyntaxKind.FunctionDeclaration:
+-        functions.push(node as ts.FunctionDeclaration)
+-        break
+-      case ts.SyntaxKind.VariableDeclaration:
+-        break
+-      default:
+-        if (references) {
+-          switch (node.kind) {
+-            case ts.SyntaxKind.Identifier: identifiers.push(node as ts.Identifier); break
+-            case ts.SyntaxKind.ObjectLiteralExpression: objects.push(node as ts.ObjectLiteralExpression); break
+-            case ts.SyntaxKind.PropertyAccessExpression: accesses.push(node as ts.PropertyAccessExpression); break
+-            case ts.SyntaxKind.CallExpression: calls.push(node as ts.CallExpression); break
+-            case ts.SyntaxKind.SwitchStatement: switches.push(node as ts.SwitchStatement); break
+-            case ts.SyntaxKind.StringLiteral: literals.push(node as ts.StringLiteral); break
+-          }
+-        }
+-        visitChildren(node)
+-        return
+-    }
+-    const declaration = node as RenameDeclaration
+-    if (declaration.name && ts.isIdentifier(declaration.name)) declarations.set(path.join('/'), declaration)
+-    visitChildren(node)
+-  }
+-  function visitChildren(node: ts.Node) {
++  function walk(node: ts.Node, path: string) {
++    if ((ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isFunctionDeclaration(node) || ts.isVariableDeclaration(node))
++      && node.name && ts.isIdentifier(node.name)) declarations.set(path, node)
+     let i = 0
+-    ts.forEachChild(node, (child) => {
+-      path.push(child.kind, i++)
+-      walk(child)
+-      path.length -= 2
+-    })
++    ts.forEachChild(node, (child) => { walk(child, `${path}/${child.kind}:${i++}`) })
+   }
+-  walk(file)
+-  return { declarations, interfaces: interfaceFields(file, fieldDeclarations), functions, aliases, identifiers, objects, accesses, calls, switches, literals }
++  walk(file, '')
++  return declarations
+ }
+
+ function renameShape(node: RenameDeclaration) {
+@@ -351,28 +307,11 @@ export function applyHunk(code: string, hunk: Pick<PredictedHunk, 'from' | 'to'
+     : code
+ }
+
+-function baselineSnapshot(code: string) {
+-  const { declarations, interfaces, functions, aliases } = indexSource(parse(code), false)
+-  return {
+-    code, declarations, functionNames: functionNames(declarations), interfaces,
+-    functions: new Map(functions
+-      .flatMap((node) => node.name && node.body ? [[declarationKey(node, node.name.text), node] as const] : [])),
+-    aliases: new Map(aliases.map((node) => [declarationKey(node, node.name.text), node])),
+-  }
+-}
+-
+-let cachedBaseline: ReturnType<typeof baselineSnapshot> | undefined
+-let cachedPrediction: { anchor: string; code: string; hunks: PredictedHunk[]; syntaxIssues: number } | undefined
+-
+ export function predict(anchor: string, code: string): Prediction {
++  const start = performance.now()
+   const hunks: PredictedHunk[] = []
+   if (anchor === code) return { hunks, parseMs: 0, predictMs: 0, totalMs: 0, syntaxIssues: 0 }
+-  const start = performance.now()
+-  if (cachedPrediction?.anchor === anchor && cachedPrediction.code === code) {
+-    const hunks = cachedPrediction.hunks.map((hunk) => ({ ...hunk }))
+-    const totalMs = performance.now() - start
+-    return { hunks, parseMs: 0, predictMs: totalMs, totalMs, syntaxIssues: cachedPrediction.syntaxIssues }
+-  }
++  const before = parse(anchor)
+   const after = parse(code)
+   const program = programFor(after)
+   const syntaxIssues = program.getSyntacticDiagnostics(after).length
+@@ -386,24 +325,23 @@ export function predict(anchor: string, code: string): Prediction {
+   }
+
+   if (!syntaxIssues) {
+-    if (cachedBaseline?.code !== anchor) cachedBaseline = baselineSnapshot(anchor)
+-    const before = cachedBaseline
+-    const declarations = before.declarations
+-    const currentIndex = indexSource(after, true)
+-    const currentDeclarations = currentIndex.declarations
+-    const baselineFunctions = before.functionNames
++    const checker = program.getTypeChecker()
++    const declarations = namedDeclarations(before)
++    const currentDeclarations = namedDeclarations(after)
++    const baselineFunctions = functionNames(declarations)
+     const currentFunctions = functionNames(currentDeclarations)
++    let identifiers: ts.Identifier[] | undefined
+     for (const [path, node] of currentDeclarations) {
+       const old = declarations.get(path)
+       if (!old?.name || !node.name || !ts.isIdentifier(old.name) || !ts.isIdentifier(node.name)
+         || old.name.text === node.name.text || renameShape(old) !== renameShape(node)) continue
+       if (ts.isFunctionDeclaration(node) && (baselineFunctions.has(node.name.text) || currentFunctions.has(old.name.text))) continue
+-      const checker = program.getTypeChecker()
+       const type = ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)
+       const meaning = type ? ts.SymbolFlags.Type : ts.SymbolFlags.Value
+       const symbol = checker.getSymbolAtLocation(node.name)
+       if (!symbol || symbol.declarations?.length !== 1) continue
+-      for (const ref of currentIndex.identifiers) {
++      identifiers ??= collect(after, ts.isIdentifier)
++      for (const ref of identifiers) {
+         if (ref.text !== old.name.text) continue
+         const typeReference = isTypeReference(ref)
+         const typeQuery = ts.isFunctionDeclaration(node) && ts.isTypeQueryNode(ref.parent)
+@@ -414,25 +352,27 @@ export function predict(anchor: string, code: string): Prediction {
+         add(ref.getStart(), ref.end, replacement, `Rename ${ref.text} → ${node.name.text}`, 'symbol-renamed')
+       }
+     }
+-    const oldInterfaces = before.interfaces
+-    for (const [key, { declaration: current, fields }] of currentIndex.interfaces) {
++    const oldInterfaces = interfaceFields(before)
++    let objects: ts.ObjectLiteralExpression[] | undefined
++    let accesses: ts.PropertyAccessExpression[] | undefined
++    for (const [key, { declaration: current, fields }] of interfaceFields(after)) {
+       const previous = oldInterfaces.get(key)
+-      if (!previous) continue
+-      const added = [...fields.values()].filter((field) => field.type && !previous.fields.has(nameOf(field.name)!))
+-      const missingFields = [...previous.fields.values()].filter((old) => !fields.has(nameOf(old.name)!))
+-      if (!added.length && !missingFields.length) continue
+-      const checker = program.getTypeChecker()
+       const symbol = checker.getSymbolAtLocation(current.name)
+-      if (!symbol) continue
++      if (!previous || !symbol) continue
+       const oldFields = [...previous.fields.values()]
+       const newFields = [...fields.values()]
+       const declaredType = ts.isInterfaceDeclaration(current) ? checker.getDeclaredTypeOfSymbol(symbol) : undefined
+-      const removed = missingFields.filter((old) => !(declaredType && checker.getPropertyOfType(declaredType, nameOf(old.name)!)))
++      const removed = oldFields.filter((old) => {
++        const name = nameOf(old.name)!
++        return !fields.has(name) && !(declaredType && checker.getPropertyOfType(declaredType, name))
++      })
++      const added = newFields.filter((field) => field.type && !previous.fields.has(nameOf(field.name)!))
+       const rename = removed.length === 1 && added.length === 1
+         && oldFields.indexOf(removed[0]) === newFields.indexOf(added[0])
+         && removed[0].type?.getText() === added[0].type?.getText()
+       if (!added.length && !removed.length) continue
+-      for (const obj of currentIndex.objects) {
++      objects ??= collect(after, ts.isObjectLiteralExpression)
++      for (const obj of objects) {
+         if (!matchesObject(obj, symbol, checker)) continue
+         const missing = added.filter((field) => !obj.properties.some((prop) => prop.name && nameOf(prop.name) === nameOf(field.name)))
+         if (rename) {
+@@ -457,7 +397,8 @@ export function predict(anchor: string, code: string): Prediction {
+         }
+       }
+       if (removed.length) {
+-        for (const access of currentIndex.accesses) {
++        accesses ??= collect(after, ts.isPropertyAccessExpression)
++        for (const access of accesses) {
+           const oldName = access.name.text
+           if (!removed.some((field) => nameOf(field.name) === oldName)) continue
+           const objectType = checker.getTypeAtLocation(access.expression)
+@@ -483,8 +424,10 @@ export function predict(anchor: string, code: string): Prediction {
+       }
+     }
+
+-    const oldFunctions = before.functions
+-    for (const current of currentIndex.functions) {
++    const oldFunctions = new Map(collect(before, ts.isFunctionDeclaration)
++      .flatMap((node) => node.name && node.body ? [[declarationKey(node, node.name.text), node] as const] : []))
++    let calls: ts.CallExpression[] | undefined
++    for (const current of collect(after, ts.isFunctionDeclaration)) {
+       if (!current.name || !current.body) continue
+       const previous = oldFunctions.get(declarationKey(current, current.name.text))
+       if (!previous) continue
+@@ -500,7 +443,6 @@ export function predict(anchor: string, code: string): Prediction {
+             || old.name.text === param.name.text || old.type?.getText() !== param.type?.getText()) return
+           const oldName = old.name.text
+           const newName = param.name.text
+-          const checker = program.getTypeChecker()
+           const parameter = checker.getSymbolAtLocation(param.name)
+           if (!parameter) return
+           for (const ref of collect(current.body!, ts.isIdentifier)) {
+@@ -521,9 +463,9 @@ export function predict(anchor: string, code: string): Prediction {
+       if (longer.length - shorter.length !== 1) continue
+       const index = longer.findIndex((_, i) => shorter.every((param, j) => param.name.getText() === longer[j + Number(j >= i)].name.getText()))
+       if (index < 0 || (isAddition && (longer[index].questionToken || longer[index].initializer))) continue
+-      const checker = program.getTypeChecker()
+       const fnSymbol = checker.getSymbolAtLocation(current.name)
+-      for (const call of currentIndex.calls) {
++      calls ??= collect(after, ts.isCallExpression)
++      for (const call of calls) {
+         if (checker.getSymbolAtLocation(call.expression) !== fnSymbol || call.arguments.length !== oldParams.length
+           || call.arguments.some(ts.isSpreadElement)) continue
+         const args = call.arguments
+@@ -544,25 +486,26 @@ export function predict(anchor: string, code: string): Prediction {
+       }
+     }
+
+-    const oldAliases = before.aliases
+-    for (const alias of currentIndex.aliases) {
++    const oldAliases = new Map(collect(before, ts.isTypeAliasDeclaration).map((node) => [declarationKey(node, node.name.text), node]))
++    let switches: ts.SwitchStatement[] | undefined
++    let literals: ts.StringLiteral[] | undefined
++    for (const alias of collect(after, ts.isTypeAliasDeclaration)) {
+       const previous = oldAliases.get(declarationKey(alias, alias.name.text))
+       if (!previous) continue
+       const formerLiterals = stringMembers(previous.type)
+       const former = new Set(formerLiterals.map((literal) => literal.text))
+       const current = stringMembers(alias.type)
+       if (!former.size || !current.length) continue
+-      const missing = formerLiterals.filter((literal) => !current.some((member) => member.text === literal.text))
++      const removed = includesAllStrings(checker.getTypeFromTypeNode(alias.type)) ? []
++        : formerLiterals.filter((literal) => !current.some((member) => member.text === literal.text))
+       const added = current.filter((literal) => !former.has(literal.text))
+-      if (!added.length && !missing.length) continue
+-      const checker = program.getTypeChecker()
+-      const removed = missing.length && !includesAllStrings(checker.getTypeFromTypeNode(alias.type)) ? missing : []
+       const rename = removed.length === 1 && added.length === 1
+         && formerLiterals.indexOf(removed[0]) === current.indexOf(added[0])
+       const symbol = checker.getSymbolAtLocation(alias.name)
+       if ((!added.length && !removed.length) || !symbol) continue
+       if (removed.length) {
+-        for (const literal of currentIndex.literals) {
++        literals ??= collect(after, ts.isStringLiteral)
++        for (const literal of literals) {
+           const oldName = literal.text
+           if (!removed.some((former) => former.text === oldName)) continue
+           const parent = literal.parent
+@@ -580,7 +523,8 @@ export function predict(anchor: string, code: string): Prediction {
+           add(literal.getStart(), literal.end, replacement, `Replace obsolete ${alias.name.text} value ${literal.getText()}`, 'union-value')
+         }
+       }
+-      for (const stmt of currentIndex.switches) {
++      switches ??= collect(after, ts.isSwitchStatement)
++      for (const stmt of switches) {
+         const declaration = checker.getSymbolAtLocation(stmt.expression)?.valueDeclaration
+         const explicitlyTyped = declaration && (ts.isVariableDeclaration(declaration) || ts.isParameter(declaration))
+           && typeSymbol(declaration.type, checker) === symbol
+@@ -624,7 +568,6 @@ export function predict(anchor: string, code: string): Prediction {
+     }
+   }
+   hunks.sort((a, b) => a.from - b.from || a.to - b.to)
+-  cachedPrediction = { anchor, code, hunks: hunks.map((hunk) => ({ ...hunk })), syntaxIssues }
+   const end = performance.now()
+   return { hunks, parseMs: parsed - start, predictMs: end - parsed, totalMs: end - start, syntaxIssues }
+ }
