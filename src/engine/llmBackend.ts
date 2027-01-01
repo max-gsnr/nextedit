@@ -61,9 +61,9 @@ export function parseModelHunks(content: string, code: string): PredictedHunk[] 
 export class OpenAICompatibleProvider implements PredictionProvider {
   constructor(private settings: ModelSettings) {}
 
-  async predict(context: PredictionContext, signal?: AbortSignal): Promise<Prediction> {
+  async predict(context: PredictionContext, signal?: AbortSignal): Promise<Prediction & { source: 'ast' | 'model' }> {
     const start = performance.now()
-    const fallback = new DeterministicASTProvider().predict(context)
+    const fallback = { ...new DeterministicASTProvider().predict(context), source: 'ast' as const }
     if (!this.settings.baseUrl || !this.settings.model || context.code === context.anchor || fallback.syntaxIssues) return fallback
     try {
       const res = await fetch(modelEndpoint(this.settings.baseUrl), {
@@ -88,9 +88,8 @@ export class OpenAICompatibleProvider implements PredictionProvider {
       const content = data.choices?.[0]?.message?.content
       if (typeof content !== 'string') return fallback
       const hunks = parseModelHunks(content, context.code)
-      if (!hunks.length) return fallback
       const totalMs = performance.now() - start
-      return { ...fallback, hunks, predictMs: totalMs - fallback.parseMs, totalMs }
+      return { ...fallback, source: 'model' as const, hunks, predictMs: totalMs - fallback.parseMs, totalMs }
     } catch {
       return fallback
     }

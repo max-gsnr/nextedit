@@ -45,3 +45,29 @@ it('refreshes the same file on engine changes, aborts stale requests, and replac
     vi.unstubAllGlobals()
   }
 })
+
+it('replaces the AST preview with zero hunks on a successful empty model response', async () => {
+  const { code: anchor, simulatedEdit: edit } = scenarios[1]
+  const code = anchor.replace(edit.remove, edit.insert)
+  const fallback = predict(anchor, code)
+  expect(fallback.hunks).toHaveLength(3)
+  const model = { baseUrl: 'https://example.com/v1', model: 'model', apiKey: '' }
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: '{"hunks":[]}' } }] }))
+    .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'not JSON' } }] })))
+  const requests = new PredictionRequests()
+  const render = vi.fn()
+  const status = vi.fn()
+  try {
+    await requests.refresh({ anchor, code, history: [] }, fallback, model, render, status)
+    expect(render).toHaveBeenNthCalledWith(1, fallback, 'LLM pending · AST preview')
+    expect(render).toHaveBeenNthCalledWith(2, expect.objectContaining({ hunks: [] }), 'LLM response')
+    expect(status).not.toHaveBeenCalled()
+
+    await requests.refresh({ anchor, code, history: [] }, fallback, model, render, status)
+    expect(render).toHaveBeenLastCalledWith(fallback, 'LLM pending · AST preview')
+    expect(status).toHaveBeenLastCalledWith('AST fallback')
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})

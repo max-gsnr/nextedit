@@ -27,7 +27,7 @@ export class PredictionRequests {
     const prediction = await new OpenAICompatibleProvider(model).predict(context, controller.signal)
     if (controller.signal.aborted) return
     this.pending = undefined
-    if (prediction.hunks[0]?.rule === 'model') render(prediction, 'LLM response')
+    if (prediction.source === 'model') render(prediction, 'LLM response')
     else setStatus('AST fallback')
   }
 }
