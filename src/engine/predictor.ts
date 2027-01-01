@@ -264,6 +264,7 @@ function enclosingFunction(node: ts.Node): ts.SignatureDeclaration | undefined {
 }
 
 function caseReturn(sibling: ts.CaseClause | undefined, value: string, owner: ts.SignatureDeclaration | undefined, checker: ts.TypeChecker) {
+  if (endsWithBreak(sibling)) return `/* TODO: handle ${JSON.stringify(value)} */ break;`
   const expression = sibling?.statements.find(ts.isReturnStatement)?.expression
   if (owner?.type) {
     const type = checker.getTypeFromTypeNode(owner.type)
@@ -280,6 +281,11 @@ function caseReturn(sibling: ts.CaseClause | undefined, value: string, owner: ts
   if (expression && (expression.kind === ts.SyntaxKind.TrueKeyword || expression.kind === ts.SyntaxKind.FalseKeyword)) return 'return false;'
   if (expression && ts.isNumericLiteral(expression)) return `/* TODO: choose a value for ${JSON.stringify(value)} */ return ${expression.getText()};`
   return `/* TODO: handle ${JSON.stringify(value)} */ break;`
+}
+
+function endsWithBreak(clause?: ts.CaseClause) {
+  const tail = clause?.statements.at(-1)
+  return tail && ts.isBreakStatement(tail) && !tail.label
 }
 
 const terminatesClause = (clause?: ts.CaseOrDefaultClause) => {
@@ -545,7 +551,7 @@ export function predict(anchor: string, code: string): Prediction {
         const siblingStatement = sibling?.statements[0]
         const bodyIndent = siblingStatement ? indentAt(code, siblingStatement.getStart()) : ''
         const inner = bodyIndent.length > indent.length ? bodyIndent : indent + '  '
-        const sample = clauses.filter(ts.isCaseClause).find((clause) => clause.statements.some(ts.isReturnStatement))
+        const sample = clauses.filter(ts.isCaseClause).find((clause) => endsWithBreak(clause) || clause.statements.some(ts.isReturnStatement))
         const owner = enclosingFunction(stmt)
         const cases = missing.map((literal) => `${indent}case ${literal.getText()}:\n${inner}${caseReturn(sample, literal.text, owner, checker)}\n`).join('')
         const from = ownLine ? lineStart : target

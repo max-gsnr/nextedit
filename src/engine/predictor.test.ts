@@ -41,6 +41,9 @@ describe('accepted AST predictions on custom TypeScript', () => {
     ['generate a return value allowed by the function signature',
       'type QueueState = "pending" | "done";\nfunction statusCode(state: QueueState): 200 | 404 { switch (state) { case "pending": return 200; case "done": return 404; } }',
       '| "done"', '| "done" | "paused"', ['return 200;']],
+    ['generate a break if the switch continues to a shared return',
+      'type QueueState = "pending" | "done";\nfunction statusCode(state: QueueState): 200 | 404 { let code: 200 | 404 = 200; switch (state) { case "pending": code = 404; break; case "done": code = 200; break; } return code; }',
+      '| "done"', '| "done" | "paused"', ['/* TODO: handle "paused" */ break;']],
   ] as const)('%s', (_name, baseline, from, to, inserts) => {
     const edited = baseline.replace(from, to)
     const { hunks } = predict(baseline, edited)
