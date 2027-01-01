@@ -231,11 +231,14 @@ export function predict(anchor: string, code: string): Prediction {
             || old.name.text === param.name.text || old.type?.getText() !== param.type?.getText()) return
           const oldName = old.name.text
           const newName = param.name.text
+          const parameter = checker.getSymbolAtLocation(param.name)
+          if (!parameter) return
           for (const ref of collect(current.body!, ts.isIdentifier)) {
             if (ref.text !== oldName || !isReference(ref)) continue
             const bound = ts.isShorthandPropertyAssignment(ref.parent)
               ? checker.getShorthandAssignmentValueSymbol(ref.parent) : checker.getSymbolAtLocation(ref)
             if (bound && bound.declarations?.some((decl) => decl.getSourceFile() === after)) continue
+            if (checker.resolveName(newName, ref, ts.SymbolFlags.Value, false) !== parameter) continue
             const replacement = ts.isShorthandPropertyAssignment(ref.parent) ? `${oldName}: ${newName}` : newName
             add(ref.getStart(), ref.end, replacement, `Update ${fn}’s ${oldName} reference`, 'parameter-renamed')
           }

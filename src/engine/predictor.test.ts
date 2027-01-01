@@ -69,6 +69,20 @@ describe('scenario predictions', () => {
     expect(hunks.map(({ remove, insert }) => [remove, insert])).toEqual([['old', 'old: fresh'], ['old', 'fresh']])
   })
 
+  it('does not rename references that would bind to an inner variable or parameter', () => {
+    const before = `function f(old: string) {
+  { log(old); const fresh = 1; }
+  const nested = (fresh: number) => ({ old });
+  const unshadowed = () => old;
+  return old;
+}`
+    const after = before.replace('old: string', 'fresh: string')
+    const { hunks } = predict(before, after)
+    expect(hunks.map(({ line, insert }) => [line, insert])).toEqual([[4, 'fresh'], [5, 'fresh']])
+    const shadowedOnly = before.replace('  const unshadowed = () => old;\n  return old;\n', '')
+    expect(predict(shadowedOnly, shadowedOnly.replace('old: string', 'fresh: string')).hunks).toEqual([])
+  })
+
   it.each(['', '    default: log();\n'])('inserts a case before any existing fallthrough path (default: %j)', (defaultClause) => {
     const before = `type Status = "open" | "closed";
 function f(status: Status) {
