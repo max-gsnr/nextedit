@@ -5,10 +5,10 @@ import { modelEndpoint, OpenAICompatibleProvider, parseModelHunks } from './llmB
 import { applyHunk, predict } from './predictor'
 
 const expected = [
-  { rule: 'field-added', lines: [12, 19, 24, 32], remove: '', insert: ['  role: "admin",\n', '    role: "admin",\n', '    role: "admin",\n', '    role: "admin",\n'] },
-  { rule: 'parameter-added', lines: [6, 7, 8], remove: '', insert: [', ""', ', ""', ', ""'] },
+  { rule: 'field-added', lines: [12, 19, 24, 32], remove: '', insert: ['  role: "member",\n', '    role: "member",\n', '    role: "member",\n', '    role: "member",\n'] },
+  { rule: 'parameter-added', lines: [6, 7, 8], remove: '', insert: [', "USD"', ', "USD"', ', "USD"'] },
   { rule: 'parameter-renamed', lines: [4, 7, 11], remove: 'userId', insert: ['accountId', 'accountId', 'accountId'] },
-  { rule: 'switch-case', lines: [11, 22], remove: '', insert: Array(2).fill('    case "cancelled":\n      throw new Error("Unhandled status: cancelled");\n') },
+  { rule: 'switch-case', lines: [11, 22], remove: '', insert: ['    case "cancelled":\n      return "Cancelled";\n', '    case "cancelled":\n      /* TODO: choose a value for "cancelled" */ return "amber";\n'] },
   { rule: 'field-renamed', lines: [8, 13, 19], remove: 'timeoutMs', insert: ['requestTimeoutMs', 'requestTimeoutMs', 'requestTimeoutMs'] },
 ]
 
@@ -109,11 +109,66 @@ ${defaultClause}  }
     const result = predict(before, after)
     expect(result.hunks).toHaveLength(1)
     expect(applyHunk(after, result.hunks[0])).toContain(
-      '    case "paused":\n      throw new Error("Unhandled status: paused");\n    case "open":\n    case "closed": log();\n' + defaultClause)
+      '    case "paused":\n      /* TODO: handle "paused" */ break;\n    case "open":\n    case "closed": log();\n' + defaultClause)
+  })
+
+  it.each(['interface Box { key: string; flag: boolean }', 'type Box = { key: string; flag: boolean }'])('removes deleted fields from %s without affecting other objects', (declaration) => {
+    const before = `${declaration}\nconst box: Box = { key: "a", flag: true };\nconst unrelated = { flag: true };`
+    const after = before.replace('; flag: boolean', '')
+    const { hunks } = predict(before, after)
+    expect(hunks).toHaveLength(1)
+    expect(hunks[0].rule).toBe('field-removed')
+    expect(applyHunk(after, hunks[0])).toContain('const box: Box = { key: "a" };\nconst unrelated = { flag: true };')
+  })
+
+  it('updates object type alias fields and keeps separate block interfaces separate', () => {
+    const before = 'type Box = { key: string };\nconst box: Box = { key: "value" };\nconst f = () => { interface Box { key: string } const b: Box = { key: "f" }; };\nconst g = () => { interface Box { key: string } const b: Box = { key: "g" }; };'
+    const after = before.replace('type Box = { key: string }', 'type Box = { key: string; role: "admin" | "member" }')
+    expect(predict(before, after).hunks.map(({ line, insert }) => [line, insert])).toEqual([[2, ', role: "member"']])
+    const scoped = before.replace('interface Box { key: string } const b: Box = { key: "g"', 'interface Box { tag: string } const b: Box = { key: "g"')
+    expect(predict(before, scoped).hunks.map(({ line, rule, insert }) => [line, rule, insert])).toEqual([[4, 'field-renamed', 'tag']])
+  })
+
+  it.each(['interface Token { text: string }', 'type Token = { text: string }'])('renames references to %s', (declaration) => {
+    const before = `${declaration}\nconst value: Token = { text: "" };\ninterface Child extends Token {}\n{ type Token = number; const own: Token = 1; }`
+    const after = before.replace('Token', 'Label')
+    expect(predict(before, after).hunks.map(({ line, insert }) => [line, insert])).toEqual([[2, 'Label'], [3, 'Label']])
+  })
+
+  it('renames function calls and scoped variable references without rewriting shadowed names', () => {
+    const before = 'function calculate() { return 1 }\nconst count = calculate();\nlog(count, { count });\n{ const count = 2; log(count); }\n{ const total = 3; log(count); }'
+    const functionEdit = before.replace('function calculate', 'function measure')
+    expect(predict(before, functionEdit).hunks.map(({ line, insert }) => [line, insert])).toEqual([[2, 'measure']])
+    const variableEdit = before.replace('const count = calculate', 'const total = calculate')
+    expect(predict(before, variableEdit).hunks.map(({ line, insert }) => [line, insert])).toEqual([[3, 'total'], [3, 'count: total']])
+    const local = 'function scoped() { let old = 1; return old; }\nlog(old);'
+    expect(predict(local, local.replace('let old', 'let fresh')).hunks.map(({ line, insert }) => [line, insert])).toEqual([[1, 'fresh']])
+  })
+
+  it('removes or renames obsolete cases and preserves existing fallthrough bodies', () => {
+    const before = 'type Status = "open" | "closed";\nfunction f(status: Status) {\n  switch(status) {\n    case "open": log();\n    case "closed": return false;\n  }\n}'
+    const renamed = before.replace('| "closed";', '| "paused";')
+    expect(predict(before, renamed).hunks.map(({ remove, insert }) => [remove, insert])).toEqual([['"closed"', '"paused"']])
+    const removed = before.replace(' | "closed"', '')
+    const { hunks } = predict(before, removed)
+    expect(hunks).toHaveLength(1)
+    expect(applyHunk(removed, hunks[0])).toContain('case "open": log();\n    return false;')
+    const noFallthrough = before.replace('case "open": log()', 'case "open": return true')
+    const edited = noFallthrough.replace(' | "closed"', '')
+    expect(applyHunk(edited, predict(noFallthrough, edited).hunks[0])).not.toContain('return false;')
   })
 })
 
 describe('editor data', () => {
+  it('coalesces adjacent typing, summarizes full renames, and separates undo', () => {
+    const history = new EditHistory()
+    history.record('const name = old;', 'const name = a;')
+    history.record('const name = a;', 'const name = ac;')
+    history.record('const name = ac;', 'const name = acc;')
+    expect(history.recent().map(({ summary }) => summary)).toEqual(['Renamed old → acc'])
+    history.record('const name = acc;', 'const name = old;', false, 'undo')
+    expect(history.recent().map(({ summary }) => summary)).toEqual(['Renamed old → acc', 'Undid edit'])
+  })
   it('retains at most ten recent changes and clears on reset', () => {
     const history = new EditHistory()
     history.record('', '')

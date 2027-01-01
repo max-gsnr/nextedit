@@ -28,7 +28,7 @@ button.primary:hover:not(:disabled) { background: #d3c0ff; color: #20162f; }
 .icon-btn { padding: 0; width: 34px; }
 
 .topbar {
-  min-height: 64px; display: flex; justify-content: space-between; align-items: center; gap: 14px;
+  min-height: 54px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
   padding: 9px max(24px, calc((100vw - 1328px) / 2)); background: #131419; border-bottom: 1px solid var(--line);
 }
 .brand, .top-actions, .engine { display: flex; align-items: center; gap: 10px; }
@@ -44,14 +44,15 @@ button.primary:hover:not(:disabled) { background: #d3c0ff; color: #20162f; }
 .engine button[aria-pressed="true"] { background: #322745; color: #ddd0ff; border-color: #49375f; }
 
 main { max-width: 1384px; margin: 0 auto; padding: 0 28px 32px; }
-.scenarios { display: flex; gap: 8px; padding: 19px 0; overflow-x: auto; }
+.tagline { color: #c3bdcf; font-size: 13px; line-height: 1.5; margin: 13px 0 2px; }
+.scenarios { display: flex; flex-wrap: wrap; gap: 5px 8px; padding: 7px 0 11px; }
 .scenarios button { flex: 0 0 auto; background: transparent; border-color: transparent; color: #a7a5b3; }
 .scenarios button span { color: #76768c; font: 10px var(--mono); }
 .scenarios button[aria-current] { background: #241e32; border-color: #413354; color: #dfd3fa; }
 .scenarios button[aria-current] span { color: var(--purple); }
 .brief {
-  min-height: 123px; display: flex; justify-content: space-between; align-items: center; gap: 20px;
-  padding: 21px 24px; margin-bottom: 16px; border: 1px solid #343042; border-radius: 12px;
+  min-height: 94px; display: flex; justify-content: space-between; align-items: center; gap: 15px;
+  padding: 13px 18px; margin-bottom: 12px; border: 1px solid #343042; border-radius: 12px;
   background: radial-gradient(ellipse at 85% -55%, #382849 0%, transparent 55%), #191820;
 }
 .eyebrow { display: flex; align-items: center; gap: 9px; font: 10px var(--mono); letter-spacing: .09em; color: #c7bacf; }
@@ -72,8 +73,9 @@ h1 { margin: 7px 0 5px; font-size: clamp(24px, 3.2vw, 32px); letter-spacing: -.0
 .filebar span { display: flex; align-items: center; gap: 8px; font: 12px var(--mono); }
 .filebar svg { color: var(--purple); }
 .filebar .filetype { font-size: 10px; color: var(--dim); }
-.editor-mount { height: clamp(350px, calc(100dvh - 345px), 710px); }
-.editor-mount .cm-editor { height: 100%; }
+.editor-mount { height: clamp(255px, calc(100dvh - 375px), 690px); min-width: 0; }
+.editor-mount .cm-editor { height: 100%; max-width: 100%; }
+.editor-mount .cm-scroller { min-width: 0; max-width: 100%; overflow: auto; }
 .hud { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; background: #1b1b24; min-height: 64px; padding: 9px 13px; border-block: 1px solid #2b2c37; }
 .hud-active { background: #231d31; border-color: #423451; }
 .hud-summary { display: flex; align-items: center; gap: 9px; min-width: 0; font-size: 12px; }
@@ -92,7 +94,7 @@ kbd { color: #e7d9ff; background: #342b44; border-radius: 4px; padding: 3px 4px;
 .panel-title h3 { margin: 0; font-size: 12px; font-weight: 650; }
 .panel-title > span { margin-left: auto; color: #a19aaf; font: 10px var(--mono); white-space: nowrap; }
 .panel-empty { margin: 12px; border: 1px dashed #343341; border-radius: 6px; padding: 13px 8px; color: var(--dim); font-size: 12px; text-align: center; }
-.hunk-list, .history-list { display: grid; gap: 5px; padding: 8px; margin: 0; max-height: 220px; overflow: auto; }
+.hunk-list, .history-list { display: grid; gap: 5px; padding: 8px; margin: 0; max-height: 194px; overflow: auto; }
 .hunk { width: 100%; justify-content: space-between; text-align: left; padding: 8px; }
 .hunk.selected { border-color: #574371; color: #e8dcff; background: #282036; }
 .hunk b, .hunk small { display: block; }
@@ -126,8 +128,9 @@ dialog .error { color: #e7a0a5; }
   .topbar { padding: 8px 12px; }
   main { padding-inline: 12px; }
   .brand small, .engine > span { display: none; }
-  .top-actions { gap: 5px; }
-  .scenarios { padding-block: 12px; }
+  .top-actions { gap: 5px; flex-wrap: wrap; }
+  .scenarios { padding-block: 6px 10px; }
+  .scenarios button { padding-inline: 7px; }
   .brief { align-items: flex-start; flex-direction: column; padding: 15px; gap: 12px; }
   .editor-mount { height: 390px; }
 }

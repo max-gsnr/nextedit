@@ -21,7 +21,7 @@ export const editorTheme = [
     '.cm-ghost-badge': { color: '#b99bff', padding: '0 4px', fontSize: '11px' },
     '.cm-ghost-remove': { color: '#e89ca9', backgroundColor: '#502a38', textDecoration: 'line-through' },
     '.cm-ghost-insert': { whiteSpace: 'pre', color: '#b9a1f2', fontStyle: 'italic', backgroundColor: '#28213b', borderRadius: '3px' },
-    '.cm-line + .cm-ghost-insert': { display: 'block' },
+    '.cm-line + .cm-ghost-insert': { display: 'block', minWidth: 'max-content' },
     '.cm-ghost-gutter .cm-gutterElement': { minWidth: '15px' },
   }, { dark: true }),
   syntaxHighlighting(HighlightStyle.define([

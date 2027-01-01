@@ -4,7 +4,7 @@ NextEdit is a browser-based TypeScript editor that predicts the follow-up edits 
 
 - **Tab** jumps to the active ghost diff. Press **Tab** there to accept it and jump to the next hunk.
 - **Shift+Tab** cycles through predictions without applying them.
-- **Escape** dismisses predictions.
+- **Escape** dismisses the active prediction. Without predictions, **Tab** and **Shift+Tab** indent and outdent (use **Esc**, then **Tab** to move focus out of the editor).
 - **Reset** restores the current scenario.
 
 The default AST engine runs entirely in the browser. It compares the current document with a stable baseline, checks syntax, and uses local TypeScript types and bindings to find related code. Generated defaults and switch placeholders are starting points to review before accepting.

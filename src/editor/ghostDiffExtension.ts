@@ -1,5 +1,6 @@
 import { Annotation, EditorSelection, Prec, RangeSet, StateEffect, StateField, type Range } from '@codemirror/state'
 import { Decoration, EditorView, gutter, GutterMarker, keymap, WidgetType, type DecorationSet } from '@codemirror/view'
+import { indentLess, indentMore, invertedEffects, isolateHistory, temporarilySetTabFocusMode } from '@codemirror/commands'
 import type { PredictedHunk } from '../engine/predictor'
 
 export interface GhostState {
@@ -9,7 +10,14 @@ export interface GhostState {
 
 export const setGhosts = StateEffect.define<GhostState>()
 export const appliedPrediction = Annotation.define<{ last: boolean }>()
-export const dismissedPrediction = Annotation.define<boolean>()
+export const dismissedPrediction = Annotation.define<PredictedHunk>()
+const changeAccepted = StateEffect.define<number>()
+
+export const acceptedCount = StateField.define<number>({
+  create: () => 0,
+  update: (count, transaction) => transaction.effects.reduce(
+    (next, effect) => effect.is(changeAccepted) ? next + effect.value : next, count),
+})
 
 export const ghostState = StateField.define<GhostState>({
   create: () => ({ hunks: [], active: 0 }),
@@ -109,8 +117,8 @@ export function tabAction(view: EditorView, index?: number) {
   view.dispatch({
     changes,
     selection: EditorSelection.cursor(pos),
-    effects: [setGhosts.of({ hunks: remaining, active: next }), EditorView.scrollIntoView(pos, { y: 'nearest', yMargin: 60 })],
-    annotations: appliedPrediction.of({ last: !remaining.length }),
+    effects: [setGhosts.of({ hunks: remaining, active: next }), changeAccepted.of(1), EditorView.scrollIntoView(pos, { y: 'nearest', yMargin: 60 })],
+    annotations: [appliedPrediction.of({ last: !remaining.length }), isolateHistory.of('full')],
     userEvent: 'input.complete',
   })
   view.focus()
@@ -123,8 +131,18 @@ export function cycle(view: EditorView) {
 }
 
 export function dismiss(view: EditorView) {
-  if (!view.state.field(ghostState).hunks.length) return false
-  view.dispatch({ effects: setGhosts.of({ hunks: [], active: 0 }), annotations: dismissedPrediction.of(true) })
+  const state = view.state.field(ghostState)
+  const hunk = state.hunks[state.active]
+  if (!hunk) return false
+  const hunks = state.hunks.filter((_, index) => index !== state.active)
+  const active = state.active % Math.max(hunks.length, 1)
+  const next = hunks[active]
+  const effects = [setGhosts.of({ hunks, active })]
+  view.dispatch({
+    selection: next ? EditorSelection.cursor(next.from) : undefined,
+    effects: next ? [...effects, EditorView.scrollIntoView(next.from, { y: 'nearest', yMargin: 60 })] : effects,
+    annotations: dismissedPrediction.of(hunk),
+  })
   view.focus()
   return true
 }
@@ -132,6 +150,8 @@ export function dismiss(view: EditorView) {
 export const ghostDiffExtension = [
   ghostState,
   ghostDecorations,
+  acceptedCount,
+  invertedEffects.of((tr) => tr.effects.flatMap((effect) => effect.is(changeAccepted) ? [changeAccepted.of(-effect.value)] : [])),
   gutter({
     class: 'cm-ghost-gutter',
     markers(view) {
@@ -142,8 +162,8 @@ export const ghostDiffExtension = [
     initialSpacer: () => badge,
   }),
   Prec.highest(keymap.of([
-    { key: 'Tab', run: (view) => tabAction(view) },
-    { key: 'Shift-Tab', run: cycle },
-    { key: 'Escape', run: dismiss },
+    { key: 'Tab', run: (view) => tabAction(view) || indentMore(view) },
+    { key: 'Shift-Tab', run: (view) => cycle(view) || indentLess(view) },
+    { key: 'Escape', run: (view) => dismiss(view) || temporarilySetTabFocusMode(view) },
   ])),
 ]

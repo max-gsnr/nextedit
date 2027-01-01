@@ -4,12 +4,12 @@ import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutt
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { bracketMatching, indentOnInput } from '@codemirror/language'
 import { javascript } from '@codemirror/lang-javascript'
-import { appliedPrediction, cycle, dismiss, dismissedPrediction, ghostDiffExtension, ghostState, setGhosts, tabAction, type GhostState } from './editor/ghostDiffExtension'
+import { acceptedCount, appliedPrediction, cycle, dismiss, dismissedPrediction, ghostDiffExtension, ghostState, setGhosts, tabAction, type GhostState } from './editor/ghostDiffExtension'
 import { editorTheme } from './editor/editorTheme'
 import { EditHistory, type Edit } from './engine/editHistory'
 import { DeterministicASTProvider, modelEndpoint, type ModelSettings } from './engine/llmBackend'
 import { PredictionRequests } from './engine/predictionRequests'
-import type { Prediction } from './engine/predictor'
+import type { PredictedHunk, Prediction } from './engine/predictor'
 import { scenarios, simulateFirstEdit, type Scenario } from './scenarios'
 
 const ast = new DeterministicASTProvider()
@@ -70,7 +70,7 @@ function Panel({ icon, title, meta, children }: { icon: string; title: string; m
   </section>
 }
 
-function Workspace({ scenario, index, mode, settings }: { scenario: Scenario; index: number; mode: 'AST' | 'LLM'; settings: ModelSettings }) {
+function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Scenario; index: number; mode: 'AST' | 'LLM'; settings: ModelSettings; setDirty: (dirty: boolean) => void }) {
   const mount = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView | null>(null)
   const config = useRef({ mode, settings })
@@ -85,7 +85,8 @@ function Workspace({ scenario, index, mode, settings }: { scenario: Scenario; in
   useLayoutEffect(() => {
     const historyLog = new EditHistory()
     const requests = new PredictionRequests()
-    let anchor = scenario.code
+    const anchor = scenario.code
+    let dismissed: PredictedHunk[] = []
     let frame = 0
     let active = true
     let version = 0
@@ -94,17 +95,18 @@ function Workspace({ scenario, index, mode, settings }: { scenario: Scenario; in
       if (!active || revision !== version) return
       const context = { anchor, code, history: historyLog.recent() }
       const result = ast.predict(context)
-      if (accepted?.last && !result.hunks.length && !result.syntaxIssues) anchor = code
       function render(prediction: Prediction, status: string) {
+        const hunks = prediction.hunks.filter((hunk) => !dismissed.some((item) =>
+          item.from === hunk.from && item.to === hunk.to && item.insert === hunk.insert && item.remove === hunk.remove))
         const caret = editor.state.selection.main.head
-        const retained = accepted ? prediction.hunks.findIndex((hunk) => hunk.from === caret) : -1
-        editor.dispatch({ effects: setGhosts.of({ hunks: prediction.hunks, active: Math.max(retained, 0) }) })
+        const retained = accepted ? hunks.findIndex((hunk) => hunk.from === caret) : -1
+        editor.dispatch({ effects: setGhosts.of({ hunks, active: Math.max(retained, 0) }) })
         setStats(prediction)
         setModelStatus(status)
-        if (prediction.hunks.length) {
-          cancelAnimationFrame(frame)
+        cancelAnimationFrame(frame)
+        if (hunks.length) {
           frame = requestAnimationFrame(() => { if (active && revision === version) setPaintMs(performance.now() - started) })
-        }
+        } else setPaintMs(undefined)
       }
       const model = !accepted && config.current.mode === 'LLM' ? config.current.settings : undefined
       void requests.refresh(context, result, model, render, setModelStatus)
@@ -122,10 +124,13 @@ function Workspace({ scenario, index, mode, settings }: { scenario: Scenario; in
           EditorView.updateListener.of((update) => {
             const field = update.state.field(ghostState)
             if (field !== update.startState.field(ghostState)) setState(field)
-            if (update.transactions.some((tr) => tr.annotation(dismissedPrediction))) {
+            const skipped = update.transactions.map((tr) => tr.annotation(dismissedPrediction)).find(Boolean)
+            if (skipped) {
+              dismissed.push(skipped)
               version++
               requests.cancel()
-              setModelStatus('Predictions dismissed')
+              setModelStatus('Prediction dismissed')
+              if (!field.hunks.length) setPaintMs(undefined)
             }
             if (!update.docChanged) return
             const started = performance.now()
@@ -134,10 +139,17 @@ function Workspace({ scenario, index, mode, settings }: { scenario: Scenario; in
             cancelAnimationFrame(frame)
             const code = update.state.doc.toString()
             const accepted = update.transactions.map((tr) => tr.annotation(appliedPrediction)).find(Boolean)
-            historyLog.record(update.startState.doc.toString(), code, Boolean(accepted))
+            if (accepted) {
+              dismissed = dismissed.map((hunk) => ({ ...hunk, from: update.changes.mapPos(hunk.from, 1), to: update.changes.mapPos(hunk.to, -1) }))
+            } else dismissed = []
+            const action = update.transactions.some((tr) => tr.isUserEvent('undo')) ? 'undo'
+              : update.transactions.some((tr) => tr.isUserEvent('redo')) ? 'redo' : undefined
+            historyLog.record(update.startState.doc.toString(), code, Boolean(accepted), action)
             setEdits(historyLog.recent())
             setClean(code === scenario.code)
-            if (accepted) setApplied((count) => count + 1)
+            setDirty(code !== scenario.code)
+            setApplied(update.state.field(acceptedCount))
+            if (!field.hunks.length) setPaintMs(undefined)
             if (accepted && !accepted.last && field.hunks[0]?.rule === 'model') return
             queueMicrotask(() => recompute(code, revision, started, accepted))
           }),
@@ -146,6 +158,7 @@ function Workspace({ scenario, index, mode, settings }: { scenario: Scenario; in
     })
     view.current = editor
     refreshEngine.current = () => {
+      dismissed = []
       cancelAnimationFrame(frame)
       setPaintMs(undefined)
       recompute(editor.state.doc.toString(), ++version, performance.now())
@@ -158,7 +171,7 @@ function Workspace({ scenario, index, mode, settings }: { scenario: Scenario; in
       view.current = null
       refreshEngine.current = null
     }
-  }, [scenario])
+  }, [scenario, setDirty])
 
   useLayoutEffect(() => {
     if (config.current.mode === mode && config.current.settings === settings) return
@@ -191,13 +204,13 @@ function Workspace({ scenario, index, mode, settings }: { scenario: Scenario; in
         <div className={current ? 'hud hud-active' : 'hud'}>
           <div className="hud-summary" aria-live="polite">
             <span className="hud-icon"><Icon name="spark" size={15} /></span>
-            <div><strong>{current ? current.reason : applied && !ghosts.hunks.length ? 'Edits applied' : 'Ready for your first edit'}</strong>
-              <small>{current ? `Hunk ${ghosts.active + 1} / ${ghosts.hunks.length} · Line ${current.line}` : applied ? `${applied} accepted in this scenario` : 'Related changes will appear inline.'}</small></div>
+            <div><strong>{current ? current.reason : applied ? 'Edits applied' : clean ? 'Ready for your first edit' : 'No follow-up edits'}</strong>
+              <small>{current ? `Hunk ${ghosts.active + 1} / ${ghosts.hunks.length} · Line ${current.line}${applied ? ` · ${applied} accepted` : ''}` : applied ? `${applied} accepted in this scenario` : clean ? 'Related changes will appear inline.' : 'Make another edit to check for suggestions.'}</small></div>
           </div>
           <div className="hud-keys">
             <button disabled={!current} onClick={() => view.current && tabAction(view.current)}><kbd>Tab</kbd> Jump / apply</button>
             <button disabled={!current} onClick={() => view.current && cycle(view.current)}><kbd>Shift+Tab</kbd> Next</button>
-            <button disabled={!current} onClick={() => view.current && dismiss(view.current)}><kbd>Esc</kbd> Dismiss</button>
+            <button disabled={!current} onClick={() => view.current && dismiss(view.current)}><kbd>Esc</kbd> Dismiss hunk</button>
           </div>
         </div>
         <footer className="editor-status"><span><span className="indicator" /> {modelStatus}</span><span>{stats?.syntaxIssues ? `${stats.syntaxIssues} syntax issue(s)` : 'UTF-8 · TypeScript'}</span></footer>
@@ -209,11 +222,11 @@ function Workspace({ scenario, index, mode, settings }: { scenario: Scenario; in
               <span><b>{hunk.reason}</b><small>L{hunk.line} <span>·</span> {hunk.rule.replaceAll('-', ' ')}</small></span><Icon name="arrow" size={14} />
             </button>)}</div>}
         </Panel>
-        <Panel icon="clock" title="Edit history" meta={`${edits.length} / 10`}>
-          {!edits.length ? <div className="panel-empty">Your latest edits will appear here.</div> : <ol className="history-list">{[...edits].reverse().map((edit) => <li key={edit.id}><span>{String(edit.id).padStart(2, '0')}</span><b>{edit.summary}</b></li>)}</ol>}
-        </Panel>
         <Panel icon="speed" title="Latency breakdown">
           <dl className="metrics"><div><dt>AST parse + syntax</dt><dd>{stats ? ms(stats.parseMs) : '—'}</dd></div><div><dt>Prediction</dt><dd>{stats ? ms(stats.predictMs) : '—'}</dd></div><div><dt>Engine total</dt><dd>{stats ? ms(stats.totalMs) : '—'}</dd></div></dl>
+        </Panel>
+        <Panel icon="clock" title="Edit history" meta={`${edits.length} / 10`}>
+          {!edits.length ? <div className="panel-empty">Your latest edits will appear here.</div> : <ol className="history-list">{[...edits].reverse().map((edit) => <li key={edit.id}><span>{String(edit.id).padStart(2, '0')}</span><b>{edit.summary}</b></li>)}</ol>}
         </Panel>
       </aside>
     </div>
@@ -226,21 +239,28 @@ export default function App() {
   const [mode, setMode] = useState<'AST' | 'LLM'>('AST')
   const [settings, setSettings] = useState(initialModel)
   const [showSettings, setShowSettings] = useState(false)
+  const [dirty, setDirty] = useState(false)
   const scenario = scenarios[index]
+  function discardChanges(action: () => void) {
+    if (dirty && !window.confirm('Discard edits in this scenario?')) return
+    setDirty(false)
+    action()
+  }
   return <div className="app">
     <header className="topbar">
       <div className="brand"><span className="brand-icon"><Icon name="bolt" size={19} /></span><span>NextEdit <small>/ prediction lab</small></span></div>
       <div className="top-actions">
         <div className="engine" aria-label="Prediction engine"><span>Engine</span><button aria-pressed={mode === 'AST'} onClick={() => setMode('AST')}>AST</button><button aria-pressed={mode === 'LLM'} onClick={() => settings.baseUrl ? setMode('LLM') : setShowSettings(true)}>LLM</button></div>
         <button className="icon-btn" aria-label="Model settings" title="Model settings" onClick={() => setShowSettings(true)}><Icon name="settings" /></button>
-        <button onClick={() => resetWorkspace((n) => n + 1)}><Icon name="reset" size={14} /> Reset</button>
+        <button onClick={() => discardChanges(() => resetWorkspace((n) => n + 1))}><Icon name="reset" size={14} /> Reset</button>
       </div>
     </header>
     <main>
+      <p className="tagline">A code editor that predicts your next edit. Its TypeScript AST engine runs locally in your browser.</p>
       <nav className="scenarios" aria-label="Coding scenarios">
-        {scenarios.map((item, i) => <button key={item.id} aria-current={i === index ? 'true' : undefined} onClick={() => setIndex(i)}><span>{scenarioNumber(i)}</span>{item.title}</button>)}
+        {scenarios.map((item, i) => <button key={item.id} aria-current={i === index ? 'true' : undefined} onClick={() => { if (i !== index) discardChanges(() => setIndex(i)) }}><span>{scenarioNumber(i)}</span>{item.title}</button>)}
       </nav>
-      <Workspace key={`${scenario.id}:${reset}`} scenario={scenario} index={index} mode={mode} settings={settings} />
+      <Workspace key={`${scenario.id}:${reset}`} scenario={scenario} index={index} mode={mode} settings={settings} setDirty={setDirty} />
     </main>
     {showSettings && <ModelDialog settings={settings} close={() => setShowSettings(false)} save={(next) => { setSettings(next); setMode('LLM'); setShowSettings(false) }} />}
   </div>
