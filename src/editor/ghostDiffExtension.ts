@@ -1,7 +1,8 @@
 import { Annotation, EditorSelection, EditorState, Prec, RangeSet, StateEffect, StateField, type Range, type Transaction } from '@codemirror/state'
 import { Decoration, EditorView, gutter, GutterMarker, keymap, WidgetType, type DecorationSet } from '@codemirror/view'
 import { indentLess, indentMore, invertedEffects, isolateHistory, simplifySelection } from '@codemirror/commands'
-import { predict, type PredictedHunk } from '../engine/predictor'
+import type { PredictedHunk } from '../engine/predictor'
+import { readyPredictor } from '../engine/predictorLoader'
 
 export interface GhostState {
   hunks: PredictedHunk[]
@@ -152,8 +153,8 @@ export function tabAction(view: EditorView, index?: number) {
     EditorView.scrollIntoView(pos, { y: 'nearest', yMargin: 60 })]
   if (!remaining.length) {
     const code = nextDoc.toString()
-    const result = predict(view.state.field(predictionBaseline), code)
-    if (!result.syntaxIssues && !result.hunks.length) effects.push(setPredictionBaseline.of(code))
+    const result = readyPredictor()?.(view.state.field(predictionBaseline), code)
+    if (result && !result.syntaxIssues && !result.hunks.length) effects.push(setPredictionBaseline.of(code))
   }
   view.dispatch({
     changes,

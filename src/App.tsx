@@ -7,12 +7,12 @@ import { javascript } from '@codemirror/lang-javascript'
 import { acceptedCount, appliedPrediction, clearDismissals, cycle, dismiss, dismissedHunks, dismissedPrediction, ghostDiffExtension, ghostState, isIndentation, predictionBaseline, reseededPrediction, setGhosts, tabAction, visiblePredictions, type GhostState } from './editor/ghostDiffExtension'
 import { editorTheme } from './editor/editorTheme'
 import { EditHistory, type Edit } from './engine/editHistory'
-import { DeterministicASTProvider, modelEndpoint, type ModelSettings } from './engine/llmBackend'
+import { modelEndpoint, type ModelSettings } from './engine/llmBackend'
 import { PredictionRequests } from './engine/predictionRequests'
 import type { Prediction } from './engine/predictor'
+import { loadPredictor, readyPredictor } from './engine/predictorLoader'
 import { scenarios, simulateFirstEdit, type Scenario } from './scenarios'
 
-const ast = new DeterministicASTProvider()
 const empty: GhostState = { hunks: [], active: 0 }
 const initialModel: ModelSettings = { baseUrl: '', model: '', apiKey: '' }
 const ms = (value: number) => `${value.toFixed(1)} ms`
@@ -81,7 +81,16 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
   const [paintMs, setPaintMs] = useState<number>()
   const [clean, setClean] = useState(true)
   const [applied, setApplied] = useState(0)
-  const [modelStatus, setModelStatus] = useState('AST ready')
+  const [modelStatus, setModelStatus] = useState(() => readyPredictor() ? 'AST ready' : 'Loading AST engine…')
+  useEffect(() => {
+    if (readyPredictor()) return
+    let active = true
+    void loadPredictor().then(
+      () => { if (active) setModelStatus((status) => status === 'Loading AST engine…' ? 'AST ready' : status) },
+      () => { if (active) setModelStatus('AST engine unavailable') },
+    )
+    return () => { active = false }
+  }, [])
   useLayoutEffect(() => {
     const historyLog = new EditHistory()
     const requests = new PredictionRequests()
@@ -91,8 +100,17 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
 
     function recompute(code: string, revision: number, started: number, accepted?: { last: boolean }) {
       if (!active || revision !== version) return
+      const predict = readyPredictor()
+      if (!predict) {
+        setModelStatus('Loading AST engine…')
+        void loadPredictor().then(
+          () => recompute(code, revision, started, accepted),
+          () => { if (active && revision === version) setModelStatus('AST engine unavailable') },
+        )
+        return
+      }
       const context = { anchor: editor.state.field(predictionBaseline), code, history: historyLog.recent() }
-      const result = ast.predict(context)
+      const result = predict(context.anchor, code)
       function render(prediction: Prediction, status: string) {
         const hunks = visiblePredictions(editor.state, prediction.hunks)
         const caret = editor.state.selection.main.head
@@ -148,7 +166,7 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
             if (!field.hunks.length) setPaintMs(undefined)
             if (update.transactions.some((tr) => tr.annotation(reseededPrediction))) {
               setStats(undefined)
-              setModelStatus('AST ready')
+              setModelStatus(readyPredictor() ? 'AST ready' : 'Loading AST engine…')
               return
             }
             if (allDismissed) return
