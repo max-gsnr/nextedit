@@ -1,8 +1,55 @@
+import ts from 'typescript'
 import { describe, expect, it, vi } from 'vitest'
 import { scenarios, simulateFirstEdit } from '../scenarios'
 import { EditHistory } from './editHistory'
 import { modelEndpoint, OpenAICompatibleProvider, parseModelHunks } from './llmBackend'
 import { applyHunk, predict } from './predictor'
+
+function typeErrors(code: string) {
+  const name = 'custom.ts'
+  const options = { target: ts.ScriptTarget.ESNext, strict: true, noEmit: true, types: [] }
+  const host = ts.createCompilerHost(options)
+  const getSourceFile = host.getSourceFile
+  host.getSourceFile = (file, ...args) => file === name ? ts.createSourceFile(file, code, args[0], true) : getSourceFile(file, ...args)
+  return ts.getPreEmitDiagnostics(ts.createProgram([name], options, host))
+    .map((issue) => `TS${issue.code}: ${ts.flattenDiagnosticMessageText(issue.messageText, '\n')}`)
+}
+
+describe('accepted AST predictions on custom TypeScript', () => {
+  it.each([
+    ['add a role without elevating the guest',
+      'interface Account { name: string }\nfunction createGuest(): Account { return { name: "visitor" } }',
+      'name: string', 'name: string; role: "admin" | "reader"', ['role: "reader"']],
+    ['remove a field and update its reads',
+      'type RecordData = { keep: boolean; obsolete: number };\nconst record: RecordData = { keep: true, obsolete: 7 };\nfunction read(): number { return record.obsolete; }',
+      '; obsolete: number', '', ['', 'TODO: replace removed RecordData.obsolete access']],
+    ['rename union values at declarations, assignments, and returns',
+      'type QueueState = "pending" | "done";\nlet state: QueueState = "pending";\nstate = "pending";\nfunction read(): QueueState { return "pending"; }\nconst unrelated = "pending";',
+      '"pending"', '"queued"', ['"queued"', '"queued"', '"queued"']],
+    ['replace removed union values',
+      'type QueueState = "pending" | "done";\nconst state: QueueState = "pending";',
+      '"pending" | ', '', ['TODO: choose a replacement for "pending"']],
+    ['supply a required argument typed as an alias',
+      'type Priority = 200 | 404;\nfunction enqueue(id: number) { return id; }\nenqueue(1);',
+      'id: number', 'id: number, priority: Priority', [', 200']],
+    ['supply an empty array to a new required argument',
+      'function enqueue(id: number) { return id; }\nenqueue(1);',
+      'id: number', 'id: number, tags: string[]', [', []']],
+    ['mark a required argument with no simple default',
+      'function enqueue(id: number) { return id; }\nenqueue(1);',
+      'id: number', 'id: number, process: () => void', ['TODO: provide process']],
+    ['generate a return value allowed by the function signature',
+      'type QueueState = "pending" | "done";\nfunction statusCode(state: QueueState): 200 | 404 { switch (state) { case "pending": return 200; case "done": return 404; } }',
+      '| "done"', '| "done" | "paused"', ['return 200;']],
+  ] as const)('%s', (_name, baseline, from, to, inserts) => {
+    const edited = baseline.replace(from, to)
+    const { hunks } = predict(baseline, edited)
+    expect(hunks).toHaveLength(inserts.length)
+    inserts.forEach((insert, index) => expect(hunks[index].insert).toContain(insert))
+    const accepted = [...hunks].reverse().reduce(applyHunk, edited)
+    expect(typeErrors(accepted)).toEqual([])
+  })
+})
 
 const expected = [
   { rule: 'field-added', lines: [12, 19, 24, 32], remove: '', insert: ['  role: "member",\n', '    role: "member",\n', '    role: "member",\n', '    role: "member",\n'] },
@@ -216,6 +263,35 @@ log(obj.foo, fresh, { foo: fresh });`)
 })
 
 describe('editor data', () => {
+  it('groups fast Backspaces into a single deletion and never labels partial deletes as renames', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    try {
+      const history = new EditHistory()
+      let code = 'let view: string'
+      for (let i = 0; i < 6; i++) {
+        const next = code.slice(0, -1)
+        history.record(code, next)
+        expect(history.recent().map(({ summary }) => summary)).toEqual([`Delete ${'string'.slice(5 - i)}`])
+        code = next
+      }
+      expect(history.recent()[0]).toMatchObject({ prevCode: 'let view: string', nextCode: 'let view: ' })
+      now.mockReturnValue(1601)
+      history.record(code, code.slice(0, -1))
+      expect(history.recent()).toHaveLength(2)
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it('groups forward deletes but starts a new edit across lines or non-adjacent positions', () => {
+    const history = new EditHistory()
+    history.record('abc\nxy', 'bc\nxy')
+    history.record('bc\nxy', 'c\nxy')
+    history.record('c\nxy', 'c\ny')
+    history.record('c\ny', 'cy')
+    expect(history.recent().map(({ summary }) => summary)).toEqual(['Delete ab', 'Delete x', 'Delete 1 characters'])
+  })
+
   it('coalesces adjacent typing, summarizes full renames, and separates undo', () => {
     const history = new EditHistory()
     history.record('const name = old;', 'const name = a;')

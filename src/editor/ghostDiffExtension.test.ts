@@ -1,9 +1,57 @@
 import { history, redo, undo } from '@codemirror/commands'
 import { EditorState, Transaction, type TransactionSpec } from '@codemirror/state'
-import type { EditorView } from '@codemirror/view'
-import { expect, it } from 'vitest'
+import { keymap, type EditorView } from '@codemirror/view'
+import { expect, it, vi } from 'vitest'
 import { predict } from '../engine/predictor'
 import { acceptedCount, ghostDiffExtension, ghostState, predictionBaseline, setGhosts, tabAction } from './ghostDiffExtension'
+
+it.each(['input.paste', 'input'])('seeds an undoable baseline on a custom document replacement (%s)', (userEvent) => {
+  const original = 'function demo() {}\ndemo();'
+  const custom = 'function custom() {}\ncustom();'
+  const view = {
+    state: EditorState.create({ doc: original, extensions: [history(), ghostDiffExtension] }),
+    dispatch(spec: TransactionSpec | Transaction) {
+      view.state = (spec instanceof Transaction ? spec : view.state.update(spec)).state
+    },
+  }
+  const editor = view as unknown as EditorView
+  view.dispatch({ changes: { from: 0, to: original.length, insert: custom }, userEvent })
+  expect(view.state.field(predictionBaseline)).toBe(custom)
+  expect(view.state.field(ghostState).hunks).toEqual([])
+  expect(undo(editor)).toBe(true)
+  expect(view.state.field(predictionBaseline)).toBe(original)
+  expect(redo(editor)).toBe(true)
+  expect(view.state.field(predictionBaseline)).toBe(custom)
+  view.dispatch({ changes: { from: 9, to: 15, insert: 'renamed' }, userEvent: 'input' })
+  expect(view.state.field(predictionBaseline)).toBe(custom)
+  expect(predict(view.state.field(predictionBaseline), view.state.doc.toString()).hunks.map(({ insert }) => insert)).toEqual(['renamed'])
+})
+
+it('keeps Tab and Shift+Tab in the editor even when Escape repeats after dismissing the last hunk', () => {
+  const original = 'function first() {}\nfirst();'
+  const code = original.replace('function first', 'function second')
+  const hunks = predict(original, code).hunks
+  expect(hunks).toHaveLength(1)
+  let state = EditorState.create({ doc: code, extensions: ghostDiffExtension })
+  state = state.update({ effects: setGhosts.of({ hunks, active: 0 }), selection: { anchor: hunks[0].from } }).state
+  const view = {
+    get state() { return state },
+    dispatch(spec: TransactionSpec | Transaction) {
+      state = (spec instanceof Transaction ? spec : state.update(spec)).state
+    },
+    focus() {},
+    setTabFocusMode: vi.fn(),
+  }
+  const press = (key: string) => state.facet(keymap).flat().find((binding) => binding.key === key)?.run?.(view as unknown as EditorView)
+  expect(press('Escape')).toBe(true)
+  expect(state.field(ghostState).hunks).toEqual([])
+  expect(press('Escape')).toBe(true)
+  expect(view.setTabFocusMode).not.toHaveBeenCalled()
+  expect(press('Tab')).toBe(true)
+  expect(state.doc.line(2).text).toBe('  first();')
+  expect(press('Shift-Tab')).toBe(true)
+  expect(state.doc.toString()).toBe(code)
+})
 
 it('advances the baseline on the final acceptance, restores it on undo, and predicts a second rename', () => {
   const original = 'function first() {}\nfirst();\nfirst();'

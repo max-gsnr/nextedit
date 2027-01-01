@@ -23,17 +23,23 @@ export function diffText(previous: string, next: string) {
 export class EditHistory {
   private entries: Edit[] = []
   private nextId = 1
-  private typingEnd?: number
+  private sequence?: { kind: 'insert' | 'delete'; position: number }
 
   record(prevCode: string, nextCode: string, predicted = false, action?: 'undo' | 'redo') {
     if (prevCode === nextCode) return
     const timestamp = Date.now()
     const step = diffText(prevCode, nextCode)
-    const typing = !predicted && !action && step.insert.length === 1 && !/[\r\n]/.test(step.insert)
-      && !/[\r\n]/.test(prevCode.slice(step.from, step.to))
+    const stepRemoved = prevCode.slice(step.from, step.to)
+    const canGroup = !predicted && !action && !/[\r\n]/.test(step.insert + stepRemoved)
+    const typing = canGroup && [...step.insert].length === 1
+    const deleting = canGroup && !step.insert && [...stepRemoved].length === 1
     const latest = this.entries.at(-1)
-    const merge = typing && latest && timestamp - latest.timestamp <= 600 && step.from === this.typingEnd
-    this.typingEnd = typing ? step.from + 1 : undefined
+    const previous = this.sequence
+    const adjacent = (typing && previous?.kind === 'insert' && step.from === previous.position)
+      || (deleting && previous?.kind === 'delete' && (step.to === previous.position || step.from === previous.position))
+    const merge = adjacent && latest && latest.nextCode === prevCode && timestamp - latest.timestamp <= 600
+    this.sequence = typing ? { kind: 'insert', position: step.from + step.insert.length }
+      : deleting ? { kind: 'delete', position: step.from } : undefined
     if (merge) prevCode = latest.prevCode
     const { from, to, insert } = diffText(prevCode, nextCode)
     const preview = insert.trim().replace(/\s+/g, ' ').slice(0, 36)
@@ -43,7 +49,7 @@ export class EditHistory {
     const oldName = left + removed + right
     const newName = left + insert + right
     const identifier = /^[$A-Z_a-z][$\w]*$/
-    const rename = (left || right || removed && insert) && identifier.test(oldName) && identifier.test(newName)
+    const rename = insert && (left || right || removed) && identifier.test(oldName) && identifier.test(newName)
     const summary = action ? (action === 'undo' ? 'Undid edit' : 'Redid edit')
       : predicted ? 'Applied prediction'
       : rename ? `Renamed ${oldName} → ${newName}`
@@ -61,6 +67,6 @@ export class EditHistory {
 
   clear() {
     this.entries = []
-    this.typingEnd = undefined
+    this.sequence = undefined
   }
 }

@@ -1,6 +1,6 @@
 import ts from 'typescript'
 
-export type Rule = 'field-added' | 'field-renamed' | 'field-removed' | 'symbol-renamed' | 'parameter-renamed' | 'parameter-added' | 'parameter-removed' | 'switch-case' | 'model'
+export type Rule = 'field-added' | 'field-renamed' | 'field-removed' | 'symbol-renamed' | 'parameter-renamed' | 'parameter-added' | 'parameter-removed' | 'switch-case' | 'union-value' | 'model'
 
 export interface PredictedHunk {
   id: string
@@ -25,18 +25,20 @@ export interface Prediction {
 const fileName = 'file.ts'
 const parse = (code: string) => ts.createSourceFile(fileName, code, ts.ScriptTarget.Latest, true)
 const options = { noLib: true, noResolve: true, target: ts.ScriptTarget.Latest }
+const libName = 'nextedit-lib.d.ts'
+const lib = ts.createSourceFile(libName, 'interface Array<T> { length: number; [index: number]: T }\ninterface ReadonlyArray<T> { readonly length: number; readonly [index: number]: T }', ts.ScriptTarget.Latest, true)
 
 function programFor(file: ts.SourceFile) {
-  return ts.createProgram([fileName], options, {
-    getSourceFile: (name) => name === fileName ? file : undefined,
+  return ts.createProgram([fileName, libName], options, {
+    getSourceFile: (name) => name === fileName ? file : name === libName ? lib : undefined,
     getDefaultLibFileName: () => '',
     writeFile: () => {},
     getCurrentDirectory: () => '',
     getCanonicalFileName: (name) => name,
     useCaseSensitiveFileNames: () => true,
     getNewLine: () => '\n',
-    fileExists: (name) => name === fileName,
-    readFile: (name) => name === fileName ? file.text : undefined,
+    fileExists: (name) => name === fileName || name === libName,
+    readFile: (name) => name === fileName ? file.text : name === libName ? lib.text : undefined,
   })
 }
 
@@ -93,39 +95,51 @@ function interfaceFields(file: ts.SourceFile) {
   return groups
 }
 
-function defaultFor(type?: ts.TypeNode, name = '', context = ''): string {
-  if (!type) return 'undefined'
-  if (ts.isUnionTypeNode(type)) {
-    const literals = stringMembers(type)
+function defaultFor(type: ts.Type, checker: ts.TypeChecker, name = '', context = ''): string | undefined {
+  if (type.isUnion()) {
     const words = context.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/\W+/)
-    const match = literals.find(({ text }) => (text === 'guest' || text === 'member') && words.includes(text))
-    const member = literals.find(({ text }) => text === 'member')
-    return match?.getText() ?? member?.getText() ?? defaultFor(type.types[0], name, context)
+    const match = type.types.find((part) => part.isStringLiteral() && (part.value === 'guest' || part.value === 'member') && words.includes(part.value))
+    const member = type.types.find((part) => part.isStringLiteral() && part.value === 'member')
+    const nonAdmin = words.includes('guest') ? type.types.find((part) => part.isStringLiteral() && part.value !== 'admin') : undefined
+    const preferred = match ?? member ?? nonAdmin
+    if (preferred) return defaultFor(preferred, checker, name, context)
+    for (const part of type.types) {
+      const value = defaultFor(part, checker, name, context)
+      if (value !== undefined) return value
+    }
+    return undefined
   }
-  if (ts.isParenthesizedTypeNode(type)) return defaultFor(type.type, name, context)
-  if (ts.isLiteralTypeNode(type)) return type.literal.getText()
-  if (ts.isArrayTypeNode(type) || ts.isTupleTypeNode(type)) return '[]'
-  if (ts.isTypeLiteralNode(type)) return '{}'
-  if (ts.isTypeReferenceNode(type) && /^(Readonly)?Array$/.test(type.typeName.getText())) return '[]'
-  switch (type.kind) {
-    case ts.SyntaxKind.StringKeyword: return name.toLowerCase() === 'currency' ? '"USD"' : '""'
-    case ts.SyntaxKind.NumberKeyword: return '0'
-    case ts.SyntaxKind.BooleanKeyword: return 'false'
-    case ts.SyntaxKind.BigIntKeyword: return '0n'
-    default: return 'undefined'
-  }
+  if (type.isStringLiteral()) return JSON.stringify(type.value)
+  if (type.isNumberLiteral()) return String(type.value)
+  if (type.flags & ts.TypeFlags.BooleanLiteral) return checker.typeToString(type)
+  if (type.flags & ts.TypeFlags.BigIntLiteral) return checker.typeToString(type)
+  if (type.flags & ts.TypeFlags.String) return name.toLowerCase() === 'currency' ? '"USD"' : '""'
+  if (type.flags & ts.TypeFlags.Number) return '0'
+  if (type.flags & ts.TypeFlags.Boolean) return 'false'
+  if (type.flags & ts.TypeFlags.BigInt) return '0n'
+  if (type.flags & ts.TypeFlags.Null) return 'null'
+  if (type.flags & ts.TypeFlags.Unknown) return 'null'
+  if (checker.isArrayType(type)) return '[]'
+  if (type.flags & ts.TypeFlags.Object && !type.getCallSignatures().length && !type.getConstructSignatures().length
+    && !checker.isTupleType(type) && type.getProperties().every((prop) => prop.flags & ts.SymbolFlags.Optional)) return '{}'
+}
+
+function valueNeeded(label: string) {
+  return `(() => { throw new Error(${JSON.stringify(`TODO: ${label}`)}); })()`
 }
 
 const indentAt = (code: string, pos: number) => code.slice(code.lastIndexOf('\n', pos - 1) + 1, pos).match(/^\s*/)?.[0] ?? ''
 const nameOf = (name: ts.PropertyName) => ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : undefined
 
-function objectInsertion(obj: ts.ObjectLiteralExpression, field: ts.PropertySignature, code: string) {
+function objectInsertion(obj: ts.ObjectLiteralExpression, field: ts.PropertySignature, code: string, checker: ts.TypeChecker) {
   const close = obj.end - 1
   const context: string[] = []
   for (let parent = obj.parent; parent; parent = parent.parent) {
     if (ts.isVariableDeclaration(parent) || ts.isFunctionDeclaration(parent)) context.push(parent.name?.getText() ?? '')
   }
-  const prop = `${field.name.getText()}: ${defaultFor(field.type, field.name.getText(), context.join(' '))}`
+  const name = field.name.getText()
+  const value = defaultFor(checker.getTypeAtLocation(field), checker, name, context.join(' ')) ?? valueNeeded(`provide ${name}`)
+  const prop = `${name}: ${value}`
   const last = obj.properties.at(-1)
   const closeStart = code.lastIndexOf('\n', close - 1) + 1
   if (closeStart > obj.getStart() && /^\s*$/.test(code.slice(closeStart, close))) {
@@ -243,15 +257,28 @@ function functionNames(declarations: Map<string, RenameDeclaration>) {
   return new Set([...declarations.values()].flatMap((node) => ts.isFunctionDeclaration(node) && node.name ? [node.name.text] : []))
 }
 
-function caseReturn(sibling: ts.CaseClause | undefined, value: string) {
+function enclosingFunction(node: ts.Node): ts.SignatureDeclaration | undefined {
+  for (let owner = node.parent; owner; owner = owner.parent) {
+    if (ts.isFunctionLike(owner)) return owner
+  }
+}
+
+function caseReturn(sibling: ts.CaseClause | undefined, value: string, owner: ts.SignatureDeclaration | undefined, checker: ts.TypeChecker) {
   const expression = sibling?.statements.find(ts.isReturnStatement)?.expression
+  if (owner?.type) {
+    const type = checker.getTypeFromTypeNode(owner.type)
+    if (type.flags & ts.TypeFlags.Void) return 'return;'
+    if (!(type.flags & ts.TypeFlags.String) || !expression || !ts.isStringLiteral(expression)) {
+      return `return ${defaultFor(type, checker) ?? valueNeeded(`handle ${JSON.stringify(value)}`)};`
+    }
+  }
   if (expression && ts.isStringLiteral(expression) && sibling && ts.isStringLiteral(sibling.expression)) {
     const label = value.replace(/^./, (first) => first.toUpperCase())
     if (expression.text.toLowerCase() === sibling.expression.text.toLowerCase()) return `return ${JSON.stringify(label)};`
     return `/* TODO: choose a value for ${JSON.stringify(value)} */ return ${expression.getText()};`
   }
   if (expression && (expression.kind === ts.SyntaxKind.TrueKeyword || expression.kind === ts.SyntaxKind.FalseKeyword)) return 'return false;'
-  if (expression && ts.isNumericLiteral(expression)) return 'return 0;'
+  if (expression && ts.isNumericLiteral(expression)) return `/* TODO: choose a value for ${JSON.stringify(value)} */ return ${expression.getText()};`
   return `/* TODO: handle ${JSON.stringify(value)} */ break;`
 }
 
@@ -350,18 +377,35 @@ export function predict(anchor: string, code: string): Prediction {
             continue
           }
           for (const field of missing.filter((field) => !field.questionToken).slice(0, 1)) {
-            const { from, to, insert } = objectInsertion(obj, field, code)
+            const { from, to, insert } = objectInsertion(obj, field, code, checker)
             add(from, to, insert, `Add ${nameOf(field.name)} to ${current.name.text}`, 'field-added')
           }
         }
       }
-      if (rename && ts.isIdentifier(added[0].name)) {
-        const oldName = nameOf(removed[0].name)
+      if (removed.length) {
         accesses ??= collect(after, ts.isPropertyAccessExpression)
         for (const access of accesses) {
+          const oldName = access.name.text
+          if (!removed.some((field) => nameOf(field.name) === oldName)) continue
           const objectType = checker.getTypeAtLocation(access.expression)
-          if (access.name.text !== oldName || (objectType.symbol !== symbol && objectType.aliasSymbol !== symbol)) continue
-          add(access.name.getStart(), access.name.end, added[0].name.text, `Update ${current.name.text}.${oldName} access`, 'field-renamed')
+          if (objectType.symbol !== symbol && objectType.aliasSymbol !== symbol) continue
+          const field = `${current.name.text}.${oldName}`
+          if (rename && ts.isIdentifier(added[0].name)) {
+            add(access.name.getStart(), access.name.end, added[0].name.text, `Update ${field} access`, 'field-renamed')
+            continue
+          }
+          if (rename) continue
+          const parent = access.parent
+          if (ts.isExpressionStatement(parent)) {
+            add(parent.getStart(), parent.end, `void ${access.expression.getText()};`, `Remove obsolete ${field} access`, 'field-removed')
+          } else if (ts.isBinaryExpression(parent) && parent.left === access
+            && parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+            if (parent.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+              add(parent.getStart(), parent.end, `(${access.expression.getText()}, ${parent.right.getText()})`, `Remove obsolete ${field} assignment`, 'field-removed')
+            }
+          } else if (!ts.isPostfixUnaryExpression(parent) && !ts.isPrefixUnaryExpression(parent) && !ts.isDeleteExpression(parent)) {
+            add(access.getStart(), access.end, valueNeeded(`replace removed ${field} access`), `Choose a replacement for ${field}`, 'field-removed')
+          }
         }
       }
     }
@@ -412,7 +456,8 @@ export function predict(anchor: string, code: string): Prediction {
           || call.arguments.some(ts.isSpreadElement)) continue
         const args = call.arguments
         if (isAddition) {
-          const value = defaultFor(longer[index].type, longer[index].name.getText())
+          const name = longer[index].name.getText()
+          const value = defaultFor(checker.getTypeAtLocation(longer[index]), checker, name) ?? valueNeeded(`provide ${name}`)
           const next = args[index]
           const last = args.at(-1)
           const pos = next?.getStart() ?? last?.end ?? call.getLastToken()!.getStart()
@@ -429,6 +474,7 @@ export function predict(anchor: string, code: string): Prediction {
 
     const oldAliases = new Map(collect(before, ts.isTypeAliasDeclaration).map((node) => [declarationKey(node, node.name.text), node]))
     let switches: ts.SwitchStatement[] | undefined
+    let literals: ts.StringLiteral[] | undefined
     for (const alias of collect(after, ts.isTypeAliasDeclaration)) {
       const previous = oldAliases.get(declarationKey(alias, alias.name.text))
       if (!previous) continue
@@ -443,6 +489,26 @@ export function predict(anchor: string, code: string): Prediction {
         && formerLiterals.indexOf(removed[0]) === current.indexOf(added[0])
       const symbol = checker.getSymbolAtLocation(alias.name)
       if ((!added.length && !removed.length) || !symbol) continue
+      if (removed.length) {
+        literals ??= collect(after, ts.isStringLiteral)
+        for (const literal of literals) {
+          const oldName = literal.text
+          if (!removed.some((former) => former.text === oldName)) continue
+          const parent = literal.parent
+          if (ts.isLiteralTypeNode(parent) || ts.isCaseClause(parent)) continue
+          const contextual = checker.getContextualType(literal)
+          const annotation = ts.isVariableDeclaration(parent) || ts.isParameter(parent) || ts.isPropertyDeclaration(parent) ? parent.type
+            : ts.isReturnStatement(parent) ? enclosingFunction(parent)?.type : undefined
+          const assigned = ts.isBinaryExpression(parent) && parent.right === literal && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+            ? checker.getSymbolAtLocation(parent.left)?.valueDeclaration : undefined
+          const assignedType = assigned && (ts.isVariableDeclaration(assigned) || ts.isParameter(assigned)
+            || ts.isPropertyDeclaration(assigned) || ts.isPropertySignature(assigned)) ? assigned.type : undefined
+          if (contextual?.aliasSymbol !== symbol && typeSymbol(annotation ?? assignedType, checker) !== symbol) continue
+          const replacement = rename ? added[0].getText()
+            : `/* TODO: choose a replacement for ${JSON.stringify(oldName)} */ ${current[0].getText()}`
+          add(literal.getStart(), literal.end, replacement, `Replace obsolete ${alias.name.text} value ${literal.getText()}`, 'union-value')
+        }
+      }
       switches ??= collect(after, ts.isSwitchStatement)
       for (const stmt of switches) {
         const declaration = checker.getSymbolAtLocation(stmt.expression)?.valueDeclaration
@@ -480,7 +546,8 @@ export function predict(anchor: string, code: string): Prediction {
         const bodyIndent = siblingStatement ? indentAt(code, siblingStatement.getStart()) : ''
         const inner = bodyIndent.length > indent.length ? bodyIndent : indent + '  '
         const sample = clauses.filter(ts.isCaseClause).find((clause) => clause.statements.some(ts.isReturnStatement))
-        const cases = missing.map((literal) => `${indent}case ${literal.getText()}:\n${inner}${caseReturn(sample, literal.text)}\n`).join('')
+        const owner = enclosingFunction(stmt)
+        const cases = missing.map((literal) => `${indent}case ${literal.getText()}:\n${inner}${caseReturn(sample, literal.text, owner, checker)}\n`).join('')
         const from = ownLine ? lineStart : target
         add(from, from, ownLine ? cases : `\n${cases}${indentAt(code, stmt.getStart())}`, `Add case for ${missing.map((literal) => literal.getText()).join(', ')}`, 'switch-case')
       }
