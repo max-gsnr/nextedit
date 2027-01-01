@@ -95,16 +95,23 @@ function interfaceFields(file: ts.SourceFile) {
   return groups
 }
 
-function defaultFor(type: ts.Type, checker: ts.TypeChecker, name = '', context = ''): string | undefined {
+function defaultFor(type: ts.Type, checker: ts.TypeChecker, location: ts.Node, name = '', context = ''): string | undefined {
+  const symbol = type.getSymbol()
+  if (symbol && symbol.flags & ts.SymbolFlags.EnumMember) {
+    return checker.symbolToString(symbol, location, ts.SymbolFlags.Value)
+  }
+  const firstMember = symbol?.declarations?.filter(ts.isEnumDeclaration).find((declaration) => declaration.members.length)?.members[0]
+  const memberSymbol = firstMember && checker.getSymbolAtLocation(firstMember.name)
+  if (memberSymbol) return checker.symbolToString(memberSymbol, location, ts.SymbolFlags.Value)
   if (type.isUnion()) {
     const words = context.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/\W+/)
     const match = type.types.find((part) => part.isStringLiteral() && (part.value === 'guest' || part.value === 'member') && words.includes(part.value))
     const member = type.types.find((part) => part.isStringLiteral() && part.value === 'member')
     const nonAdmin = words.includes('guest') ? type.types.find((part) => part.isStringLiteral() && part.value !== 'admin') : undefined
     const preferred = match ?? member ?? nonAdmin
-    if (preferred) return defaultFor(preferred, checker, name, context)
+    if (preferred) return defaultFor(preferred, checker, location, name, context)
     for (const part of type.types) {
-      const value = defaultFor(part, checker, name, context)
+      const value = defaultFor(part, checker, location, name, context)
       if (value !== undefined) return value
     }
     return undefined
@@ -138,7 +145,7 @@ function objectInsertion(obj: ts.ObjectLiteralExpression, field: ts.PropertySign
     if (ts.isVariableDeclaration(parent) || ts.isFunctionDeclaration(parent)) context.push(parent.name?.getText() ?? '')
   }
   const name = field.name.getText()
-  const value = defaultFor(checker.getTypeAtLocation(field), checker, name, context.join(' ')) ?? valueNeeded(`provide ${name}`)
+  const value = defaultFor(checker.getTypeAtLocation(field), checker, obj, name, context.join(' ')) ?? valueNeeded(`provide ${name}`)
   const prop = `${name}: ${value}`
   const last = obj.properties.at(-1)
   const closeStart = code.lastIndexOf('\n', close - 1) + 1
@@ -270,7 +277,7 @@ function caseReturn(sibling: ts.CaseClause | undefined, value: string, owner: ts
     const type = checker.getTypeFromTypeNode(owner.type)
     if (type.flags & ts.TypeFlags.Void) return 'return;'
     if (!(type.flags & ts.TypeFlags.String) || !expression || !ts.isStringLiteral(expression)) {
-      return `return ${defaultFor(type, checker) ?? valueNeeded(`handle ${JSON.stringify(value)}`)};`
+      return `return ${defaultFor(type, checker, sibling ?? owner) ?? valueNeeded(`handle ${JSON.stringify(value)}`)};`
     }
   }
   if (expression && ts.isStringLiteral(expression) && sibling && ts.isStringLiteral(sibling.expression)) {
@@ -463,7 +470,7 @@ export function predict(anchor: string, code: string): Prediction {
         const args = call.arguments
         if (isAddition) {
           const name = longer[index].name.getText()
-          const value = defaultFor(checker.getTypeAtLocation(longer[index]), checker, name) ?? valueNeeded(`provide ${name}`)
+          const value = defaultFor(checker.getTypeAtLocation(longer[index]), checker, call, name) ?? valueNeeded(`provide ${name}`)
           const next = args[index]
           const last = args.at(-1)
           const pos = next?.getStart() ?? last?.end ?? call.getLastToken()!.getStart()
