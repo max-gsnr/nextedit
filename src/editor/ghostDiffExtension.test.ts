@@ -3,7 +3,45 @@ import { EditorState, Transaction, type TransactionSpec } from '@codemirror/stat
 import { keymap, type EditorView } from '@codemirror/view'
 import { expect, it, vi } from 'vitest'
 import { predict } from '../engine/predictor'
-import { acceptedCount, ghostDiffExtension, ghostState, predictionBaseline, setGhosts, tabAction } from './ghostDiffExtension'
+import { scenarios, simulateFirstEdit } from '../scenarios'
+import { acceptedCount, dismiss, ghostDiffExtension, ghostState, predictionBaseline, setGhosts, tabAction, visiblePredictions } from './ghostDiffExtension'
+
+it.each([0, 1])('keeps hunk %i dismissed when a later accept is undone and redone', (dismissedIndex) => {
+  const scenario = scenarios[0]
+  const view = {
+    state: EditorState.create({ doc: scenario.code, extensions: [history(), ghostDiffExtension] }),
+    dispatch(spec: TransactionSpec | Transaction) {
+      view.state = (spec instanceof Transaction ? spec : view.state.update(spec)).state
+    },
+    focus() {},
+  }
+  const editor = view as unknown as EditorView
+  const suggestions = () => visiblePredictions(view.state, predict(view.state.field(predictionBaseline), view.state.doc.toString()).hunks)
+  view.dispatch({ changes: simulateFirstEdit(scenario), userEvent: 'input' })
+  const hunks = suggestions()
+  const originalLines = [12, 19, 24, 32]
+  const withoutDismissed = originalLines.filter((_, index) => index !== dismissedIndex)
+  expect(hunks.map(({ line }) => line)).toEqual(originalLines)
+  view.dispatch({ effects: setGhosts.of({ hunks, active: dismissedIndex }) })
+  expect(dismiss(editor)).toBe(true)
+
+  // Accept a hunk before or after the dismissal to exercise offset mapping in both directions.
+  if (dismissedIndex > 0) expect(tabAction(editor, 0)).toBe(true)
+  expect(tabAction(editor)).toBe(true)
+  const accepted = suggestions()
+  expect(accepted).toHaveLength(2)
+  expect(undo(editor)).toBe(true)
+  expect(suggestions().map(({ line }) => line)).toEqual(withoutDismissed)
+  expect(redo(editor)).toBe(true)
+  expect(suggestions()).toEqual(accepted)
+
+  expect(undo(editor)).toBe(true)
+  expect(undo(editor)).toBe(true)
+  expect(view.state.doc.toString()).toBe(scenario.code)
+  expect(suggestions()).toEqual([])
+  expect(redo(editor)).toBe(true)
+  expect(suggestions().map(({ line }) => line)).toEqual(originalLines)
+})
 
 it('keeps refactoring predictions when pasting a single field name', () => {
   const original = 'interface Config { timeoutMs: number }\nconst config: Config = { timeoutMs: 500 };\nconfig.timeoutMs;'

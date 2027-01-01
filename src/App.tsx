@@ -4,12 +4,12 @@ import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutt
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { bracketMatching, indentOnInput } from '@codemirror/language'
 import { javascript } from '@codemirror/lang-javascript'
-import { acceptedCount, appliedPrediction, cycle, dismiss, dismissedPrediction, ghostDiffExtension, ghostState, predictionBaseline, reseededPrediction, setGhosts, tabAction, type GhostState } from './editor/ghostDiffExtension'
+import { acceptedCount, appliedPrediction, clearDismissals, cycle, dismiss, dismissedHunks, dismissedPrediction, ghostDiffExtension, ghostState, isIndentation, predictionBaseline, reseededPrediction, setGhosts, tabAction, visiblePredictions, type GhostState } from './editor/ghostDiffExtension'
 import { editorTheme } from './editor/editorTheme'
 import { EditHistory, type Edit } from './engine/editHistory'
 import { DeterministicASTProvider, modelEndpoint, type ModelSettings } from './engine/llmBackend'
 import { PredictionRequests } from './engine/predictionRequests'
-import type { PredictedHunk, Prediction } from './engine/predictor'
+import type { Prediction } from './engine/predictor'
 import { scenarios, simulateFirstEdit, type Scenario } from './scenarios'
 
 const ast = new DeterministicASTProvider()
@@ -85,7 +85,6 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
   useLayoutEffect(() => {
     const historyLog = new EditHistory()
     const requests = new PredictionRequests()
-    let dismissed: PredictedHunk[] = []
     let frame = 0
     let active = true
     let version = 0
@@ -95,8 +94,7 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
       const context = { anchor: editor.state.field(predictionBaseline), code, history: historyLog.recent() }
       const result = ast.predict(context)
       function render(prediction: Prediction, status: string) {
-        const hunks = prediction.hunks.filter((hunk) => !dismissed.some((item) =>
-          item.from === hunk.from && item.to === hunk.to && item.insert === hunk.insert && item.remove === hunk.remove))
+        const hunks = visiblePredictions(editor.state, prediction.hunks)
         const caret = editor.state.selection.main.head
         const retained = accepted ? hunks.findIndex((hunk) => hunk.from === caret) : -1
         editor.dispatch({ effects: setGhosts.of({ hunks, active: Math.max(retained, 0) }) })
@@ -126,7 +124,6 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
             if (field !== update.startState.field(ghostState)) setState(field)
             const skipped = update.transactions.map((tr) => tr.annotation(dismissedPrediction)).find(Boolean)
             if (skipped) {
-              dismissed.push(skipped)
               version++
               requests.cancel()
               setModelStatus('Prediction dismissed')
@@ -139,11 +136,8 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
             cancelAnimationFrame(frame)
             const code = update.state.doc.toString()
             const accepted = update.transactions.map((tr) => tr.annotation(appliedPrediction)).find(Boolean)
-            const indentation = update.transactions.some((tr) => tr.isUserEvent('input.indent') || tr.isUserEvent('delete.dedent'))
-            const allDismissed = indentation && dismissed.length > 0 && !update.startState.field(ghostState).hunks.length
-            if (accepted || indentation) {
-              dismissed = dismissed.map((hunk) => ({ ...hunk, from: update.changes.mapPos(hunk.from, 1), to: update.changes.mapPos(hunk.to, -1) }))
-            } else dismissed = []
+            const allDismissed = update.transactions.some(isIndentation) && update.startState.field(dismissedHunks).length > 0
+              && !update.startState.field(ghostState).hunks.length
             const action = update.transactions.some((tr) => tr.isUserEvent('undo')) ? 'undo'
               : update.transactions.some((tr) => tr.isUserEvent('redo')) ? 'redo' : undefined
             historyLog.record(update.startState.doc.toString(), code, Boolean(accepted), action)
@@ -166,7 +160,7 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
     })
     view.current = editor
     refreshEngine.current = () => {
-      dismissed = []
+      editor.dispatch({ effects: clearDismissals.of(null) })
       cancelAnimationFrame(frame)
       setPaintMs(undefined)
       recompute(editor.state.doc.toString(), ++version, performance.now())
