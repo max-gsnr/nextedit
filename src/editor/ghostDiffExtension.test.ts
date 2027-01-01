@@ -9,6 +9,21 @@ import { acceptedCount, dismiss, ghostDiffExtension, ghostState, predictionBasel
 
 beforeAll(loadPredictor)
 
+it.each(['\n', '\r\n'])('places the caret after a model insertion at EOF (line separator %j)', (separator) => {
+  const doc = 'const x = 1;'
+  const hunk = { id: 'model', line: 1, from: doc.length, to: doc.length, insert: separator + '// x',
+    remove: '', reason: 'Add a note', rule: 'model', confidence: 1 } as const
+  const view = {
+    state: EditorState.create({ doc, selection: { anchor: doc.length }, extensions: ghostDiffExtension })
+      .update({ effects: setGhosts.of({ hunks: [hunk], active: 0 }) }).state,
+    dispatch(spec: TransactionSpec) { view.state = view.state.update(spec).state },
+    focus() {},
+  }
+  expect(tabAction(view as unknown as EditorView)).toBe(true)
+  expect(view.state.doc.toString()).toBe(doc + '\n// x')
+  expect(view.state.selection.main.head).toBe(view.state.doc.length)
+})
+
 it.each([0, 1])('keeps hunk %i dismissed when a later accept is undone and redone', (dismissedIndex) => {
   const scenario = scenarios[0]
   const view = {

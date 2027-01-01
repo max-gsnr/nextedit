@@ -42,13 +42,14 @@ async function sampleCpu(session) {
   const { profile } = await session.post('Profiler.stop')
   const parents = new Map()
   const frames = new Map()
-  for (const { id, callFrame, children = [] } of profile.nodes) {
-    frames.set(id, callFrame.functionName)
+  for (const { id, callFrame: { functionName, url, lineNumber }, children = [] } of profile.nodes) {
+    const file = url.split('/').at(-1)
+    frames.set(id, { functionName, site: (functionName || '(anonymous)') + (file ? ` @ ${file}:${lineNumber + 1}` : '') })
     for (const child of children) parents.set(child, id)
   }
   function category(id) {
     const stack = new Set()
-    for (let cursor = id; cursor; cursor = parents.get(cursor)) stack.add(frames.get(cursor))
+    for (let cursor = id; cursor; cursor = parents.get(cursor)) stack.add(frames.get(cursor).functionName)
     if (stack.has('(garbage collector)')) return 'GC'
     if (!stack.has('predict')) return 'Outside predictor'
     if (stack.has('parseCurrent')) return 'Current parser and diff'
@@ -61,13 +62,19 @@ async function sampleCpu(session) {
     return 'Rule dispatch, allocation and unclassified predictor work'
   }
   const groups = new Map()
+  const sites = new Map()
   for (const [i, id] of profile.samples.entries()) {
     const label = category(id)
-    groups.set(label, (groups.get(label) ?? 0) + profile.timeDeltas[i])
+    const time = profile.timeDeltas[i]
+    const { site } = frames.get(id)
+    groups.set(label, (groups.get(label) ?? 0) + time)
+    sites.set(site, (sites.get(site) ?? 0) + time)
   }
   const total = [...groups.values()].reduce((sum, time) => sum + time, 0)
   return { lines, samples: profile.samples.length, totalUs: total,
-    groups: [...groups].map(([label, durationUs]) => ({ label, durationUs, percent: durationUs * 100 / total })) }
+    groups: [...groups].map(([label, durationUs]) => ({ label, durationUs, percent: durationUs * 100 / total })),
+    sites: [...sites].sort(([, a], [, b]) => b - a).slice(0, 20)
+      .map(([site, durationUs]) => ({ site, durationUs, percent: durationUs * 100 / total })) }
 }
 
 const session = new Session()

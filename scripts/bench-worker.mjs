@@ -1,7 +1,11 @@
 import { parentPort, Worker } from 'node:worker_threads'
 import { performance } from 'node:perf_hooks'
-import { predict } from '../src/engine/predictor.ts'
+import { pathToFileURL } from 'node:url'
 import { scenarios, simulateFirstEdit } from '../src/scenarios/index.ts'
+
+const { predict } = await import(process.env.BENCH_PREDICTOR
+  ? pathToFileURL(process.env.BENCH_PREDICTOR).href
+  : '../src/engine/predictor.ts')
 
 if (parentPort) {
   parentPort.on('message', ({ before, after, mode }) => {

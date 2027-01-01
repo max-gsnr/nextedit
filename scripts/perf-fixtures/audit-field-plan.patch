@@ -1,0 +1,64 @@
+diff --git a/src/engine/predictor.ts b/src/engine/predictor.ts
+--- a/src/engine/predictor.ts
++++ b/src/engine/predictor.ts
+@@ -191,6 +191,13 @@
+     : { from: last.end, to: last.end, insert: `, ${prop}` }
+ }
+
++function hasProperty(obj: ts.ObjectLiteralExpression, name: string) {
++  for (const prop of obj.properties) {
++    if (prop.name && nameOf(prop.name) === name) return true
++  }
++  return false
++}
++
+ function typeSymbol(node: ts.TypeNode | undefined, checker: ts.TypeChecker): ts.Symbol | undefined {
+   if (node && ts.isParenthesizedTypeNode(node)) return typeSymbol(node.type, checker)
+   return node && ts.isTypeReferenceNode(node) ? checker.getSymbolAtLocation(node.typeName) : undefined
+@@ -487,33 +494,40 @@
+       if (!symbol) continue
+       const oldFields = [...previous.fields.values()]
+       const newFields = [...fields.values()]
+-      const declaredType = ts.isInterfaceDeclaration(current) ? checker.getDeclaredTypeOfSymbol(symbol) : undefined
++      const declaredType = missingFields.length && ts.isInterfaceDeclaration(current) ? checker.getDeclaredTypeOfSymbol(symbol) : undefined
+       const removed = missingFields.filter((old) => !(declaredType && checker.getPropertyOfType(declaredType, nameOf(old.name)!)))
+       const rename = removed.length === 1 && added.length === 1
+         && oldFields.indexOf(removed[0]) === newFields.indexOf(added[0])
+         && removed[0].type?.getText() === added[0].type?.getText()
+       if (!added.length && !removed.length) continue
++      const required = added.filter((field) => !field.questionToken)
++        .map((field) => ({ field, name: nameOf(field.name)! }))
++      const removedNames = new Set(removed.map((field) => nameOf(field.name)))
++      const newName = rename ? nameOf(added[0].name) : undefined
+       for (const obj of currentIndex.objects) {
+         if (!matchesObject(obj, symbol, checker)) continue
+-        const missing = added.filter((field) => !obj.properties.some((prop) => prop.name && nameOf(prop.name) === nameOf(field.name)))
+         if (rename) {
+           const oldName = nameOf(removed[0].name)
+           const key = obj.properties.find((prop) => prop.name && nameOf(prop.name) === oldName)
+-          if (key?.name && missing.length) {
++          if (key?.name && !hasProperty(obj, newName!)) {
+             const replacement = ts.isShorthandPropertyAssignment(key)
+               ? `${added[0].name.getText()}: ${key.name.getText()}` : added[0].name.getText()
+             add(key.name.getStart(), key.name.end, replacement, `Rename ${current.name.text}.${oldName}`, 'field-renamed')
+           }
+         } else {
+-          const obsolete = obj.properties.findIndex((prop) => prop.name && removed.some((field) => nameOf(field.name) === nameOf(prop.name!)))
++          const obsolete = removed.length
++            ? obj.properties.findIndex((prop) => prop.name && removedNames.has(nameOf(prop.name)))
++            : -1
+           if (obsolete >= 0) {
+             const { from, to } = objectPropertyRange(obj, obsolete, code)
+             add(from, to, '', `Remove ${obj.properties[obsolete].name?.getText()} from ${current.name.text}`, 'field-removed')
+             continue
+           }
+-          for (const field of missing.filter((field) => !field.questionToken).slice(0, 1)) {
++          for (const { field, name } of required) {
++            if (hasProperty(obj, name)) continue
+             const { from, to, insert } = objectInsertion(obj, field, code, checker)
+-            add(from, to, insert, `Add ${nameOf(field.name)} to ${current.name.text}`, 'field-added')
++            add(from, to, insert, `Add ${name} to ${current.name.text}`, 'field-added')
++            break
+           }
+         }
+       }

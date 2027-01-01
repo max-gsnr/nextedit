@@ -120,7 +120,7 @@ function interfaceFields(file: ts.SourceFile, declarations: readonly (ts.Interfa
   return groups
 }
 
-function defaultFor(type: ts.Type, checker: ts.TypeChecker, location: ts.Node, name = '', context = ''): string | undefined {
+function defaultFor(type: ts.Type, checker: ts.TypeChecker, location: ts.Node, name = '', contextualObject = false): string | undefined {
   const symbol = type.getSymbol()
   if (symbol && symbol.flags & ts.SymbolFlags.EnumMember) {
     return checker.symbolToString(symbol, location, ts.SymbolFlags.Value)
@@ -129,14 +129,17 @@ function defaultFor(type: ts.Type, checker: ts.TypeChecker, location: ts.Node, n
   const memberSymbol = firstMember && checker.getSymbolAtLocation(firstMember.name)
   if (memberSymbol) return checker.symbolToString(memberSymbol, location, ts.SymbolFlags.Value)
   if (type.isUnion()) {
-    const words = context.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/\W+/)
+    const words = contextualObject && type.types.some((part) => part.isStringLiteral())
+      ? contextWords(location)
+      : []
+
     const match = type.types.find((part) => part.isStringLiteral() && (part.value === 'guest' || part.value === 'member') && words.includes(part.value))
     const member = type.types.find((part) => part.isStringLiteral() && part.value === 'member')
     const nonAdmin = words.includes('guest') ? type.types.find((part) => part.isStringLiteral() && part.value !== 'admin') : undefined
     const preferred = match ?? member ?? nonAdmin
-    if (preferred) return defaultFor(preferred, checker, location, name, context)
+    if (preferred) return defaultFor(preferred, checker, location, name, contextualObject)
     for (const part of type.types) {
-      const value = defaultFor(part, checker, location, name, context)
+      const value = defaultFor(part, checker, location, name, contextualObject)
       if (value !== undefined) return value
     }
     return undefined
@@ -167,14 +170,18 @@ function valueNeeded(label: string) {
 const indentAt = (code: string, pos: number) => code.slice(code.lastIndexOf('\n', pos - 1) + 1, pos).match(/^\s*/)?.[0] ?? ''
 const nameOf = (name: ts.PropertyName) => ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : undefined
 
-function objectInsertion(obj: ts.ObjectLiteralExpression, field: ts.PropertySignature, code: string, checker: ts.TypeChecker) {
-  const close = obj.end - 1
+function contextWords(location: ts.Node) {
   const context: string[] = []
-  for (let parent = obj.parent; parent; parent = parent.parent) {
+  for (let parent = location.parent; parent; parent = parent.parent) {
     if (ts.isVariableDeclaration(parent) || ts.isFunctionDeclaration(parent)) context.push(parent.name?.getText() ?? '')
   }
+  return context.join(' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/\W+/)
+}
+
+function objectInsertion(obj: ts.ObjectLiteralExpression, field: ts.PropertySignature, code: string, checker: ts.TypeChecker) {
+  const close = obj.end - 1
   const name = field.name.getText()
-  const value = defaultFor(checker.getTypeAtLocation(field), checker, obj, name, context.join(' ')) ?? valueNeeded(`provide ${name}`)
+  const value = defaultFor(checker.getTypeAtLocation(field), checker, obj, name, true) ?? valueNeeded(`provide ${name}`)
   const prop = `${name}: ${value}`
   const last = obj.properties.at(-1)
   const closeStart = code.lastIndexOf('\n', close - 1) + 1
@@ -189,6 +196,13 @@ function objectInsertion(obj: ts.ObjectLiteralExpression, field: ts.PropertySign
   return obj.properties.hasTrailingComma
     ? { from: obj.properties.end, to: obj.properties.end, insert: ` ${prop},` }
     : { from: last.end, to: last.end, insert: `, ${prop}` }
+}
+
+function hasProperty(obj: ts.ObjectLiteralExpression, name: string) {
+  for (const prop of obj.properties) {
+    if (prop.name && nameOf(prop.name) === name) return true
+  }
+  return false
 }
 
 function typeSymbol(node: ts.TypeNode | undefined, checker: ts.TypeChecker): ts.Symbol | undefined {
@@ -219,6 +233,7 @@ function matchesObject(obj: ts.ObjectLiteralExpression, symbol: ts.Symbol, check
   return !!annotation && (ts.isArrayTypeNode(annotation)
     ? typeSymbol(annotation.elementType, checker) === symbol
     : ts.isTypeReferenceNode(annotation) && /^(Readonly)?Array$/.test(annotation.typeName.getText())
+      && typeSymbol(annotation, checker)?.declarations?.some((declaration) => declaration.getSourceFile() === lib)
       && typeSymbol(annotation.typeArguments?.[0], checker) === symbol)
 }
 
@@ -486,33 +501,40 @@ export function predict(anchor: string, code: string): Prediction {
       if (!symbol) continue
       const oldFields = [...previous.fields.values()]
       const newFields = [...fields.values()]
-      const declaredType = ts.isInterfaceDeclaration(current) ? checker.getDeclaredTypeOfSymbol(symbol) : undefined
+      const declaredType = missingFields.length && ts.isInterfaceDeclaration(current) ? checker.getDeclaredTypeOfSymbol(symbol) : undefined
       const removed = missingFields.filter((old) => !(declaredType && checker.getPropertyOfType(declaredType, nameOf(old.name)!)))
       const rename = removed.length === 1 && added.length === 1
         && oldFields.indexOf(removed[0]) === newFields.indexOf(added[0])
         && removed[0].type?.getText() === added[0].type?.getText()
       if (!added.length && !removed.length) continue
+      const required = added.filter((field) => !field.questionToken)
+        .map((field) => ({ field, name: nameOf(field.name)! }))
+      const removedNames = new Set(removed.map((field) => nameOf(field.name)))
+      const newName = rename ? nameOf(added[0].name) : undefined
       for (const obj of currentIndex.objects) {
         if (!matchesObject(obj, symbol, checker)) continue
-        const missing = added.filter((field) => !obj.properties.some((prop) => prop.name && nameOf(prop.name) === nameOf(field.name)))
         if (rename) {
           const oldName = nameOf(removed[0].name)
           const key = obj.properties.find((prop) => prop.name && nameOf(prop.name) === oldName)
-          if (key?.name && missing.length) {
+          if (key?.name && !hasProperty(obj, newName!)) {
             const replacement = ts.isShorthandPropertyAssignment(key)
               ? `${added[0].name.getText()}: ${key.name.getText()}` : added[0].name.getText()
             add(key.name.getStart(), key.name.end, replacement, `Rename ${current.name.text}.${oldName}`, 'field-renamed')
           }
         } else {
-          const obsolete = obj.properties.findIndex((prop) => prop.name && removed.some((field) => nameOf(field.name) === nameOf(prop.name!)))
+          const obsolete = removed.length
+            ? obj.properties.findIndex((prop) => prop.name && removedNames.has(nameOf(prop.name)))
+            : -1
           if (obsolete >= 0) {
             const { from, to } = objectPropertyRange(obj, obsolete, code)
             add(from, to, '', `Remove ${obj.properties[obsolete].name?.getText()} from ${current.name.text}`, 'field-removed')
             continue
           }
-          for (const field of missing.filter((field) => !field.questionToken).slice(0, 1)) {
+          for (const { field, name } of required) {
+            if (hasProperty(obj, name)) continue
             const { from, to, insert } = objectInsertion(obj, field, code, checker)
-            add(from, to, insert, `Add ${nameOf(field.name)} to ${current.name.text}`, 'field-added')
+            add(from, to, insert, `Add ${name} to ${current.name.text}`, 'field-added')
+            break
           }
         }
       }

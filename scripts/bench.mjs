@@ -61,6 +61,18 @@ for (const lines of [1000, 3000]) {
   measure(`${lines} lines / prediction`, (j) => [before, after + ' sample ' + j], run)
   measure(`${lines} lines / parse only`, (j) => after + ' sample ' + j,
     (code) => ts.createSourceFile('file.ts', code, ts.ScriptTarget.Latest, true).statements.length)
+  if (process.env.BENCH_STRUCTURAL) {
+    const pivot = Math.floor(lines / 2)
+    const statement = `const item${pivot}: Item = { count: measure(${pivot}) };`
+    const identifierSuffix = (j) => j < 0 ? `Warmup${-j}` : j
+    measure(`${lines} lines / moving declaration`, (j) => {
+      const current = after.replace(statement, '')
+      const moved = `const replacement${identifierSuffix(j)}: Item = { count: measure(${j}) };\n`
+      const at = j % 2 ? current.indexOf('const item0') : current.length
+      return [before, current.slice(0, at) + '\n' + moved + current.slice(at)]
+    }, run)
+    measure(`${lines} lines / broad paste`, (j) => [before, after.replaceAll('measure(', `measure${identifierSuffix(j)}(`)], run)
+  }
 }
 
 for (const [name, current] of [['Repeat exact pair', edited[0]], ['Identical input', scenarios[0].code]]) {

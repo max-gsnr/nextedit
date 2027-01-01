@@ -1,0 +1,174 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index 9387954..3e7ce46 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -7,12 +7,12 @@ import { javascript } from '@codemirror/lang-javascript'
+ import { acceptedCount, appliedPrediction, clearDismissals, cycle, dismiss, dismissedHunks, dismissedPrediction, ghostDiffExtension, ghostState, isIndentation, predictionBaseline, reseededPrediction, setGhosts, tabAction, visiblePredictions, type GhostState } from './editor/ghostDiffExtension'
+ import { editorTheme } from './editor/editorTheme'
+ import { EditHistory, type Edit } from './engine/editHistory'
+-import { modelEndpoint, type ModelSettings } from './engine/llmBackend'
++import { DeterministicASTProvider, modelEndpoint, type ModelSettings } from './engine/llmBackend'
+ import { PredictionRequests } from './engine/predictionRequests'
+ import type { Prediction } from './engine/predictor'
+-import { loadPredictor, readyPredictor } from './engine/predictorLoader'
+ import { scenarios, simulateFirstEdit, type Scenario } from './scenarios'
+
++const ast = new DeterministicASTProvider()
+ const empty: GhostState = { hunks: [], active: 0 }
+ const initialModel: ModelSettings = { baseUrl: '', model: '', apiKey: '' }
+ const ms = (value: number) => `${value.toFixed(1)} ms`
+@@ -81,16 +81,7 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
+   const [paintMs, setPaintMs] = useState<number>()
+   const [clean, setClean] = useState(true)
+   const [applied, setApplied] = useState(0)
+-  const [modelStatus, setModelStatus] = useState(() => readyPredictor() ? 'AST ready' : 'Loading AST engine…')
+-  useEffect(() => {
+-    if (readyPredictor()) return
+-    let active = true
+-    void loadPredictor().then(
+-      () => { if (active) setModelStatus((status) => status === 'Loading AST engine…' ? 'AST ready' : status) },
+-      () => { if (active) setModelStatus('AST engine unavailable') },
+-    )
+-    return () => { active = false }
+-  }, [])
++  const [modelStatus, setModelStatus] = useState('AST ready')
+   useLayoutEffect(() => {
+     const historyLog = new EditHistory()
+     const requests = new PredictionRequests()
+@@ -100,17 +91,8 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
+
+     function recompute(code: string, revision: number, started: number, accepted?: { last: boolean }) {
+       if (!active || revision !== version) return
+-      const predict = readyPredictor()
+-      if (!predict) {
+-        setModelStatus('Loading AST engine…')
+-        void loadPredictor().then(
+-          () => recompute(code, revision, started, accepted),
+-          () => { if (active && revision === version) setModelStatus('AST engine unavailable') },
+-        )
+-        return
+-      }
+       const context = { anchor: editor.state.field(predictionBaseline), code, history: historyLog.recent() }
+-      const result = predict(context.anchor, code)
++      const result = ast.predict(context)
+       function render(prediction: Prediction, status: string) {
+         const hunks = visiblePredictions(editor.state, prediction.hunks)
+         const caret = editor.state.selection.main.head
+@@ -166,7 +148,7 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
+             if (!field.hunks.length) setPaintMs(undefined)
+             if (update.transactions.some((tr) => tr.annotation(reseededPrediction))) {
+               setStats(undefined)
+-              setModelStatus(readyPredictor() ? 'AST ready' : 'Loading AST engine…')
++              setModelStatus('AST ready')
+               return
+             }
+             if (allDismissed) return
+diff --git a/src/editor/ghostDiffExtension.ts b/src/editor/ghostDiffExtension.ts
+index b2c0396..c9f10ab 100644
+--- a/src/editor/ghostDiffExtension.ts
++++ b/src/editor/ghostDiffExtension.ts
+@@ -1,8 +1,7 @@
+ import { Annotation, EditorSelection, EditorState, Prec, RangeSet, StateEffect, StateField, type Range, type Transaction } from '@codemirror/state'
+ import { Decoration, EditorView, gutter, GutterMarker, keymap, WidgetType, type DecorationSet } from '@codemirror/view'
+ import { indentLess, indentMore, invertedEffects, isolateHistory, simplifySelection } from '@codemirror/commands'
+-import type { PredictedHunk } from '../engine/predictor'
+-import { readyPredictor } from '../engine/predictorLoader'
++import { predict, type PredictedHunk } from '../engine/predictor'
+
+ export interface GhostState {
+   hunks: PredictedHunk[]
+@@ -153,8 +152,8 @@ export function tabAction(view: EditorView, index?: number) {
+     EditorView.scrollIntoView(pos, { y: 'nearest', yMargin: 60 })]
+   if (!remaining.length) {
+     const code = nextDoc.toString()
+-    const result = readyPredictor()?.(view.state.field(predictionBaseline), code)
+-    if (result && !result.syntaxIssues && !result.hunks.length) effects.push(setPredictionBaseline.of(code))
++    const result = predict(view.state.field(predictionBaseline), code)
++    if (!result.syntaxIssues && !result.hunks.length) effects.push(setPredictionBaseline.of(code))
+   }
+   view.dispatch({
+     changes,
+diff --git a/src/engine/llmBackend.ts b/src/engine/llmBackend.ts
+index 8b6371d..901b603 100644
+--- a/src/engine/llmBackend.ts
++++ b/src/engine/llmBackend.ts
+@@ -1,6 +1,5 @@
+ import type { Edit } from './editHistory'
+-import type { PredictedHunk, Prediction } from './predictor'
+-import { loadPredictor, readyPredictor } from './predictorLoader'
++import { predict, type PredictedHunk, type Prediction } from './predictor'
+
+ export interface PredictionContext {
+   anchor: string
+@@ -12,6 +11,12 @@ export interface PredictionProvider {
+   predict(context: PredictionContext, signal?: AbortSignal): Prediction | Promise<Prediction>
+ }
+
++export class DeterministicASTProvider implements PredictionProvider {
++  predict({ anchor, code }: PredictionContext) {
++    return predict(anchor, code)
++  }
++}
++
+ export interface ModelSettings {
+   baseUrl: string
+   model: string
+@@ -56,10 +61,9 @@ export function parseModelHunks(content: string, code: string): PredictedHunk[]
+ export class OpenAICompatibleProvider implements PredictionProvider {
+   constructor(private settings: ModelSettings) {}
+
+-  async predict(context: PredictionContext, signal?: AbortSignal, preview?: Prediction): Promise<Prediction & { source: 'ast' | 'model' }> {
++  async predict(context: PredictionContext, signal?: AbortSignal): Promise<Prediction & { source: 'ast' | 'model' }> {
+     const start = performance.now()
+-    const ast = preview ?? (readyPredictor() ?? await loadPredictor())(context.anchor, context.code)
+-    const fallback = { ...ast, source: 'ast' as const }
++    const fallback = { ...new DeterministicASTProvider().predict(context), source: 'ast' as const }
+     if (!this.settings.baseUrl || !this.settings.model || context.code === context.anchor || fallback.syntaxIssues) return fallback
+     try {
+       const res = await fetch(modelEndpoint(this.settings.baseUrl), {
+@@ -84,7 +88,7 @@ export class OpenAICompatibleProvider implements PredictionProvider {
+       const content = data.choices?.[0]?.message?.content
+       if (typeof content !== 'string') return fallback
+       const hunks = parseModelHunks(content, context.code)
+-      const totalMs = performance.now() - start + (preview?.totalMs ?? 0)
++      const totalMs = performance.now() - start
+       return { ...fallback, source: 'model' as const, hunks, predictMs: totalMs - fallback.parseMs, totalMs }
+     } catch {
+       return fallback
+diff --git a/src/engine/predictionRequests.ts b/src/engine/predictionRequests.ts
+index 35e0818..50609d4 100644
+--- a/src/engine/predictionRequests.ts
++++ b/src/engine/predictionRequests.ts
+@@ -24,7 +24,7 @@ export class PredictionRequests {
+     const controller = new AbortController()
+     this.pending = controller
+     render(fallback, 'LLM pending · AST preview')
+-    const prediction = await new OpenAICompatibleProvider(model).predict(context, controller.signal, fallback)
++    const prediction = await new OpenAICompatibleProvider(model).predict(context, controller.signal)
+     if (controller.signal.aborted) return
+     this.pending = undefined
+     if (prediction.source === 'model') render(prediction, 'LLM response')
+diff --git a/src/engine/predictorLoader.ts b/src/engine/predictorLoader.ts
+deleted file mode 100644
+index 4284d0d..0000000
+--- a/src/engine/predictorLoader.ts
++++ /dev/null
+@@ -1,18 +0,0 @@
+-import type { predict } from './predictor'
+-
+-let predictor: typeof predict | undefined
+-let pending: Promise<typeof predict> | undefined
+-
+-export function readyPredictor() {
+-  return predictor
+-}
+-
+-export function loadPredictor() {
+-  return pending ??= import('./predictor').then(({ predict }) => {
+-    predictor = predict
+-    return predict
+-  }, (error: unknown) => {
+-    pending = undefined
+-    throw error
+-  })
+-}

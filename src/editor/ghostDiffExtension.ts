@@ -148,7 +148,7 @@ export function tabAction(view: EditorView, index?: number) {
       return { ...other, from, to, line: nextDoc.lineAt(from).number }
     })
   const next = target % Math.max(remaining.length, 1)
-  const pos = remaining[next]?.from ?? hunk.from + hunk.insert.length
+  const pos = remaining[next]?.from ?? changes.mapPos(hunk.to, 1)
   const effects: StateEffect<unknown>[] = [setGhosts.of({ hunks: remaining, active: next }), changeAccepted.of(1),
     EditorView.scrollIntoView(pos, { y: 'nearest', yMargin: 60 })]
   if (!remaining.length) {
