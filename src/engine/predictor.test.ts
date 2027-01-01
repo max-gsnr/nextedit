@@ -159,6 +159,19 @@ const child: Child = { inherited: 1, obsolete: "remove me" };`
     expect(predict(local, local.replace('let old', 'let fresh')).hunks.map(({ line, insert }) => [line, insert])).toEqual([[1, 'fresh']])
   })
 
+  it('renames type-space heritage references without renaming a same-named base constructor', () => {
+    const before = `interface Foo { id: number }
+const Foo = class {};
+interface Child extends Foo {}
+class Subclass extends Foo {}
+class Implementation implements Foo { id = 1 }
+const typed: Foo = { id: 1 };`
+    const after = before.replace('interface Foo', 'interface Shape')
+    expect(predict(before, after).hunks.map(({ line, remove, insert }) => [line, remove, insert])).toEqual([
+      [3, 'Foo', 'Shape'], [5, 'Foo', 'Shape'], [6, 'Foo', 'Shape'],
+    ])
+  })
+
   it('does not treat a surviving function shifted into a deleted function’s position as a rename', () => {
     const before = 'function first() {}\nfunction second() {}\nfirst();\nsecond();'
     expect(predict(before, before.replace('function first() {}\n', '')).hunks).toEqual([])

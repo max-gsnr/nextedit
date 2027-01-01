@@ -182,6 +182,15 @@ function isReference(id: ts.Identifier) {
   return !ts.isLabeledStatement(parent) && !ts.isBreakOrContinueStatement(parent) && !ts.isTypeNode(parent)
 }
 
+function isTypeReference(id: ts.Identifier) {
+  const parent = id.parent
+  if (ts.isTypeReferenceNode(parent)) return parent.typeName === id
+  if (!ts.isExpressionWithTypeArguments(parent) || parent.expression !== id || !ts.isHeritageClause(parent.parent)) return false
+  const clause = parent.parent
+  return clause.token === ts.SyntaxKind.ImplementsKeyword && ts.isClassLike(clause.parent)
+    || clause.token === ts.SyntaxKind.ExtendsKeyword && ts.isInterfaceDeclaration(clause.parent)
+}
+
 const stringMembers = (type: ts.TypeNode) => (ts.isUnionTypeNode(type) ? [...type.types] : [type])
   .flatMap((part) => ts.isLiteralTypeNode(part) && ts.isStringLiteral(part.literal) ? [part.literal] : [])
 
@@ -288,7 +297,7 @@ export function predict(anchor: string, code: string): Prediction {
       identifiers ??= collect(after, ts.isIdentifier)
       for (const ref of identifiers) {
         if (ref.text !== old.name.text) continue
-        const typeReference = ts.isTypeReferenceNode(ref.parent) || ts.isExpressionWithTypeArguments(ref.parent)
+        const typeReference = isTypeReference(ref)
         const typeQuery = ts.isFunctionDeclaration(node) && ts.isTypeQueryNode(ref.parent)
         if (type ? !typeReference : !typeQuery && (typeReference || !isReference(ref))) continue
         if (checker.resolveName(ref.text, ref, meaning, false)?.declarations?.length
