@@ -224,6 +224,10 @@ function renameShape(node: RenameDeclaration) {
   return node.members.map((member) => member.getText()).join(',')
 }
 
+function functionNames(declarations: Map<string, RenameDeclaration>) {
+  return new Set([...declarations.values()].flatMap((node) => ts.isFunctionDeclaration(node) && node.name ? [node.name.text] : []))
+}
+
 function caseReturn(sibling: ts.CaseClause | undefined, value: string) {
   const expression = sibling?.statements.find(ts.isReturnStatement)?.expression
   if (expression && ts.isStringLiteral(expression) && sibling && ts.isStringLiteral(sibling.expression)) {
@@ -267,11 +271,15 @@ export function predict(anchor: string, code: string): Prediction {
   if (!syntaxIssues) {
     const checker = program.getTypeChecker()
     const declarations = namedDeclarations(before)
+    const currentDeclarations = namedDeclarations(after)
+    const baselineFunctions = functionNames(declarations)
+    const currentFunctions = functionNames(currentDeclarations)
     let identifiers: ts.Identifier[] | undefined
-    for (const [path, node] of namedDeclarations(after)) {
+    for (const [path, node] of currentDeclarations) {
       const old = declarations.get(path)
       if (!old?.name || !node.name || !ts.isIdentifier(old.name) || !ts.isIdentifier(node.name)
         || old.name.text === node.name.text || renameShape(old) !== renameShape(node)) continue
+      if (ts.isFunctionDeclaration(node) && (baselineFunctions.has(node.name.text) || currentFunctions.has(old.name.text))) continue
       const type = ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)
       const meaning = type ? ts.SymbolFlags.Type : ts.SymbolFlags.Value
       const symbol = checker.getSymbolAtLocation(node.name)

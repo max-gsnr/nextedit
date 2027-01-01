@@ -145,6 +145,13 @@ ${defaultClause}  }
     expect(predict(local, local.replace('let old', 'let fresh')).hunks.map(({ line, insert }) => [line, insert])).toEqual([[1, 'fresh']])
   })
 
+  it('does not treat a surviving function shifted into a deleted function’s position as a rename', () => {
+    const before = 'function first() {}\nfunction second() {}\nfirst();\nsecond();'
+    expect(predict(before, before.replace('function first() {}\n', '')).hunks).toEqual([])
+    expect(predict(before, before.replace('function first', 'function fresh')).hunks.map(({ remove, insert }) => [remove, insert]))
+      .toEqual([['first', 'fresh']])
+  })
+
   it('removes or renames obsolete cases and preserves existing fallthrough bodies', () => {
     const before = 'type Status = "open" | "closed";\nfunction f(status: Status) {\n  switch(status) {\n    case "open": log();\n    case "closed": return false;\n  }\n}'
     const renamed = before.replace('| "closed";', '| "paused";')
