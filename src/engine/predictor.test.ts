@@ -166,6 +166,22 @@ const child: Child = { inherited: 1, obsolete: "remove me" };`
       .toEqual([['first', 'fresh']])
   })
 
+  it('renames variable references, not literal property names or destructuring keys', () => {
+    const before = `const foo = "key";
+const { foo: bar, [foo]: computed } = obj;
+{ const { foo } = obj; log(foo); }
+const literal = { foo: 1 };
+log(obj.foo, foo, { foo });`
+    const after = before.replace('const foo =', 'const fresh =')
+    const { hunks } = predict(before, after)
+    const updated = [...hunks].reverse().reduce((code, hunk) => applyHunk(code, hunk), after)
+    expect(updated).toBe(`const fresh = "key";
+const { foo: bar, [fresh]: computed } = obj;
+{ const { foo } = obj; log(foo); }
+const literal = { foo: 1 };
+log(obj.foo, fresh, { foo: fresh });`)
+  })
+
   it('removes or renames obsolete cases and preserves existing fallthrough bodies', () => {
     const before = 'type Status = "open" | "closed";\nfunction f(status: Status) {\n  switch(status) {\n    case "open": log();\n    case "closed": return false;\n  }\n}'
     const renamed = before.replace('| "closed";', '| "paused";')

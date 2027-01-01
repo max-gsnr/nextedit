@@ -176,6 +176,7 @@ function isReference(id: ts.Identifier) {
   const parent = id.parent
   if (ts.isShorthandPropertyAssignment(parent)) return true
   if (ts.isPropertyAccessExpression(parent)) return parent.expression === id
+  if (ts.isBindingElement(parent) && parent.propertyName === id) return false
   if (ts.isQualifiedName(parent)) return false
   if ('name' in parent && parent.name === id) return false
   return !ts.isLabeledStatement(parent) && !ts.isBreakOrContinueStatement(parent) && !ts.isTypeNode(parent)
