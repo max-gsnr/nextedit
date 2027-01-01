@@ -1,4 +1,4 @@
-import { Annotation, EditorSelection, EditorState, Prec, RangeSet, StateEffect, StateField, type Range } from '@codemirror/state'
+import { Annotation, EditorSelection, EditorState, Prec, RangeSet, StateEffect, StateField, type Range, type Transaction } from '@codemirror/state'
 import { Decoration, EditorView, gutter, GutterMarker, keymap, WidgetType, type DecorationSet } from '@codemirror/view'
 import { indentLess, indentMore, invertedEffects, isolateHistory, simplifySelection } from '@codemirror/commands'
 import { predict, type PredictedHunk } from '../engine/predictor'
@@ -11,7 +11,9 @@ export interface GhostState {
 export const setGhosts = StateEffect.define<GhostState>()
 export const appliedPrediction = Annotation.define<{ last: boolean }>()
 export const dismissedPrediction = Annotation.define<PredictedHunk>()
+export const clearDismissals = StateEffect.define<null>()
 const changeAccepted = StateEffect.define<number>()
+const preserveDismissals = StateEffect.define<null>()
 const setPredictionBaseline = StateEffect.define<string>()
 export const reseededPrediction = Annotation.define<boolean>()
 
@@ -28,6 +30,28 @@ export const acceptedCount = StateField.define<number>({
   update: (count, transaction) => transaction.effects.reduce(
     (next, effect) => effect.is(changeAccepted) ? next + effect.value : next, count),
 })
+
+export const isIndentation = (tr: Transaction) => tr.isUserEvent('input.indent') || tr.isUserEvent('delete.dedent')
+
+export const dismissedHunks = StateField.define<readonly PredictedHunk[]>({
+  create: () => [],
+  update(hunks, tr) {
+    if (tr.effects.some((effect) => effect.is(clearDismissals))) return []
+    const dismissed = tr.annotation(dismissedPrediction)
+    if (dismissed) return [...hunks, dismissed]
+    if (!tr.docChanged || !hunks.length) return hunks
+    if (!tr.effects.some((effect) => effect.is(changeAccepted) || effect.is(preserveDismissals))) return []
+    return hunks.map((hunk) => ({
+      ...hunk, from: tr.changes.mapPos(hunk.from, 1), to: tr.changes.mapPos(hunk.to, hunk.from === hunk.to ? 1 : -1),
+    }))
+  },
+})
+
+export function visiblePredictions(state: EditorState, hunks: PredictedHunk[]) {
+  const dismissed = state.field(dismissedHunks)
+  return hunks.filter((hunk) => !dismissed.some((item) =>
+    item.from === hunk.from && item.to === hunk.to && item.insert === hunk.insert && item.remove === hunk.remove))
+}
 
 export const ghostState = StateField.define<GhostState>({
   create: () => ({ hunks: [], active: 0 }),
@@ -169,8 +193,12 @@ export const ghostDiffExtension = [
   ghostDecorations,
   acceptedCount,
   predictionBaseline,
+  dismissedHunks,
   EditorState.transactionExtender.of((tr) => {
     if (!tr.docChanged || tr.annotation(appliedPrediction) || tr.isUserEvent('undo') || tr.isUserEvent('redo')) return null
+    if (isIndentation(tr)) {
+      return tr.startState.field(dismissedHunks).length ? { effects: preserveDismissals.of(null), annotations: isolateHistory.of('full') } : null
+    }
     let replaced = 0
     let pastedBlock = false
     tr.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
@@ -185,6 +213,7 @@ export const ghostDiffExtension = [
   }),
   invertedEffects.of((tr) => tr.effects.flatMap<StateEffect<unknown>>((effect) => {
     if (effect.is(changeAccepted)) return [changeAccepted.of(-effect.value)]
+    if (effect.is(preserveDismissals)) return [effect]
     if (effect.is(setPredictionBaseline)) return [setPredictionBaseline.of(tr.startState.field(predictionBaseline))]
     return []
   })),
