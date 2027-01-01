@@ -1,0 +1,56 @@
+diff --git a/src/engine/predictor.ts b/src/engine/predictor.ts
+--- a/src/engine/predictor.ts
++++ b/src/engine/predictor.ts
+@@ -120,7 +120,7 @@
+   return groups
+ }
+
+-function defaultFor(type: ts.Type, checker: ts.TypeChecker, location: ts.Node, name = '', context = ''): string | undefined {
++function defaultFor(type: ts.Type, checker: ts.TypeChecker, location: ts.Node, name = '', contextualObject = false): string | undefined {
+   const symbol = type.getSymbol()
+   if (symbol && symbol.flags & ts.SymbolFlags.EnumMember) {
+     return checker.symbolToString(symbol, location, ts.SymbolFlags.Value)
+@@ -129,14 +129,17 @@
+   const memberSymbol = firstMember && checker.getSymbolAtLocation(firstMember.name)
+   if (memberSymbol) return checker.symbolToString(memberSymbol, location, ts.SymbolFlags.Value)
+   if (type.isUnion()) {
+-    const words = context.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/\W+/)
++    const words = contextualObject && type.types.some((part) => part.isStringLiteral())
++      ? contextWords(location)
++      : []
++
+     const match = type.types.find((part) => part.isStringLiteral() && (part.value === 'guest' || part.value === 'member') && words.includes(part.value))
+     const member = type.types.find((part) => part.isStringLiteral() && part.value === 'member')
+     const nonAdmin = words.includes('guest') ? type.types.find((part) => part.isStringLiteral() && part.value !== 'admin') : undefined
+     const preferred = match ?? member ?? nonAdmin
+-    if (preferred) return defaultFor(preferred, checker, location, name, context)
++    if (preferred) return defaultFor(preferred, checker, location, name, contextualObject)
+     for (const part of type.types) {
+-      const value = defaultFor(part, checker, location, name, context)
++      const value = defaultFor(part, checker, location, name, contextualObject)
+       if (value !== undefined) return value
+     }
+     return undefined
+@@ -167,14 +170,18 @@
+ const indentAt = (code: string, pos: number) => code.slice(code.lastIndexOf('\n', pos - 1) + 1, pos).match(/^\s*/)?.[0] ?? ''
+ const nameOf = (name: ts.PropertyName) => ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : undefined
+
+-function objectInsertion(obj: ts.ObjectLiteralExpression, field: ts.PropertySignature, code: string, checker: ts.TypeChecker) {
+-  const close = obj.end - 1
++function contextWords(location: ts.Node) {
+   const context: string[] = []
+-  for (let parent = obj.parent; parent; parent = parent.parent) {
++  for (let parent = location.parent; parent; parent = parent.parent) {
+     if (ts.isVariableDeclaration(parent) || ts.isFunctionDeclaration(parent)) context.push(parent.name?.getText() ?? '')
+   }
++  return context.join(' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/\W+/)
++}
++
++function objectInsertion(obj: ts.ObjectLiteralExpression, field: ts.PropertySignature, code: string, checker: ts.TypeChecker) {
++  const close = obj.end - 1
+   const name = field.name.getText()
+-  const value = defaultFor(checker.getTypeAtLocation(field), checker, obj, name, context.join(' ')) ?? valueNeeded(`provide ${name}`)
++  const value = defaultFor(checker.getTypeAtLocation(field), checker, obj, name, true) ?? valueNeeded(`provide ${name}`)
+   const prop = `${name}: ${value}`
+   const last = obj.properties.at(-1)
+   const closeStart = code.lastIndexOf('\n', close - 1) + 1

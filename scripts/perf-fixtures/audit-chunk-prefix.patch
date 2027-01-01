@@ -1,0 +1,14 @@
+diff --git a/src/engine/predictor.ts b/src/engine/predictor.ts
+--- a/src/engine/predictor.ts
++++ b/src/engine/predictor.ts
+@@ -30,6 +30,10 @@
+ function textChangeRange(previous: string, current: string) {
+   const limit = Math.min(previous.length, current.length)
+   let start = 0
++  const chunk = 16_384
++  while (start + chunk <= limit && previous.slice(start, start + chunk) === current.slice(start, start + chunk)) {
++    start += chunk
++  }
+   while (start < limit && previous.charCodeAt(start) === current.charCodeAt(start)) start++
+   let oldEnd = previous.length
+   let newEnd = current.length

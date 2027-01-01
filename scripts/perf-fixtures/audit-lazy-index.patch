@@ -1,0 +1,49 @@
+diff --git a/src/engine/predictor.ts b/src/engine/predictor.ts
+--- a/src/engine/predictor.ts
++++ b/src/engine/predictor.ts
+@@ -341,6 +341,7 @@
+   }
+   const index = collectIndex(file.endOfFileToken, true)
+   const next = new WeakMap<ts.Node, AstIndex>()
++  const items: AstIndex[] = []
+   let position = 0
+   ts.forEachChild(file, (statement) => {
+     const prefix = `${statement.kind}/${position++}`
+@@ -349,13 +350,32 @@
+     for (const [path, declaration] of item.declarations) {
+       index.declarations.set(path ? `${prefix}/${path}` : prefix, declaration)
+     }
+-    for (const key of candidateLists) {
+-      const output: ts.Node[] = index[key]
+-      for (const node of item[key]) output.push(node)
+-    }
++    items.push(item)
+   })
+   statementIndices = next
+-  return { ...index, interfaces: interfaceFields(file, index.fieldDeclarations) }
++  const filled = new Set<typeof candidateLists[number]>()
++  function list<Key extends typeof candidateLists[number]>(key: Key): AstIndex[Key] {
++    if (!filled.has(key)) {
++      filled.add(key)
++      const output: ts.Node[] = index[key]
++      for (const item of items) {
++        for (const node of item[key]) output.push(node)
++      }
++    }
++    return index[key]
++  }
++  const fieldDeclarations = list('fieldDeclarations')
++  return {
++    declarations: index.declarations, fieldDeclarations, interfaces: interfaceFields(file, fieldDeclarations),
++    get functions() { return list('functions') },
++    get aliases() { return list('aliases') },
++    get identifiers() { return list('identifiers') },
++    get objects() { return list('objects') },
++    get accesses() { return list('accesses') },
++    get calls() { return list('calls') },
++    get switches() { return list('switches') },
++    get literals() { return list('literals') },
++  }
+ }
+
+ function renameShape(node: RenameDeclaration) {

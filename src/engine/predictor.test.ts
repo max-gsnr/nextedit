@@ -72,6 +72,24 @@ function typeErrors(code: string) {
 }
 
 describe('accepted AST predictions on custom TypeScript', () => {
+  it.each(['Array', 'ReadonlyArray'])('does not confuse a shadowed %s with the standard array type', (name) => {
+    const anchor = [
+      'export {};',
+      'interface Other { note: string }',
+      'interface Item { count: number }',
+      `const items: ${name}<Item> = [{ count: 1 }];`,
+      'namespace Custom {',
+      `  type ${name}<T> = { [index: number]: Other };`,
+      `  const unrelated: ${name}<Item> = [{ note: "not an Item" }];`,
+      '}',
+    ].join('\n')
+    const code = anchor.replace('count: number', 'count: number; active: boolean')
+    const { hunks, syntaxIssues } = predict(anchor, code)
+    expect(syntaxIssues).toBe(0)
+    expect(hunks).toMatchObject([{ line: 4, insert: ', active: false' }])
+    expect(typeErrors([...hunks].reverse().reduce(applyHunk, code))).toEqual([])
+  })
+
   it.each([
     ['add a role without elevating the guest',
       'interface Account { name: string }\nfunction createGuest(): Account { return { name: "visitor" } }',

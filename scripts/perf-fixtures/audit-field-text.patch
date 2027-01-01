@@ -1,0 +1,40 @@
+--- a/src/engine/predictor.ts
++++ b/src/engine/predictor.ts
+@@ -167,13 +167,12 @@
+ const indentAt = (code: string, pos: number) => code.slice(code.lastIndexOf('\n', pos - 1) + 1, pos).match(/^\s*/)?.[0] ?? ''
+ const nameOf = (name: ts.PropertyName) => ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : undefined
+
+-function objectInsertion(obj: ts.ObjectLiteralExpression, field: ts.PropertySignature, code: string, checker: ts.TypeChecker) {
++function objectInsertion(obj: ts.ObjectLiteralExpression, field: ts.PropertySignature, name: string, code: string, checker: ts.TypeChecker) {
+   const close = obj.end - 1
+   const context: string[] = []
+   for (let parent = obj.parent; parent; parent = parent.parent) {
+     if (ts.isVariableDeclaration(parent) || ts.isFunctionDeclaration(parent)) context.push(parent.name?.getText() ?? '')
+   }
+-  const name = field.name.getText()
+   const value = defaultFor(checker.getTypeAtLocation(field), checker, obj, name, context.join(' ')) ?? valueNeeded(`provide ${name}`)
+   const prop = `${name}: ${value}`
+   const last = obj.properties.at(-1)
+@@ -501,7 +500,7 @@
+         && removed[0].type?.getText() === added[0].type?.getText()
+       if (!added.length && !removed.length) continue
+       const required = added.filter((field) => !field.questionToken)
+-        .map((field) => ({ field, name: nameOf(field.name)! }))
++        .map((field) => ({ field, name: nameOf(field.name)!, printedName: field.name.getText(), reason: `Add ${nameOf(field.name)} to ${current.name.text}` }))
+       const removedNames = new Set(removed.map((field) => nameOf(field.name)))
+       const newName = rename ? nameOf(added[0].name) : undefined
+       for (const obj of currentIndex.objects) {
+@@ -523,10 +522,10 @@
+             add(from, to, '', `Remove ${obj.properties[obsolete].name?.getText()} from ${current.name.text}`, 'field-removed')
+             continue
+           }
+-          for (const { field, name } of required) {
++          for (const { field, name, printedName, reason } of required) {
+             if (hasProperty(obj, name)) continue
+-            const { from, to, insert } = objectInsertion(obj, field, code, checker)
+-            add(from, to, insert, `Add ${name} to ${current.name.text}`, 'field-added')
++            const { from, to, insert } = objectInsertion(obj, field, printedName, code, checker)
++            add(from, to, insert, reason, 'field-added')
+             break
+           }
+         }
