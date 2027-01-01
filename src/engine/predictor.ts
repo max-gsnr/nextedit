@@ -62,6 +62,24 @@ function declarationKey(node: ts.Node, name: string) {
   return parts.join('/')
 }
 
+function interfaceFields(file: ts.SourceFile) {
+  const groups = new Map<string, { declaration: ts.InterfaceDeclaration; fields: Map<string, ts.PropertySignature> }>()
+  for (const declaration of collect(file, ts.isInterfaceDeclaration)) {
+    const key = declarationKey(declaration, declaration.name.text)
+    let group = groups.get(key)
+    if (!group) {
+      group = { declaration, fields: new Map() }
+      groups.set(key, group)
+    }
+    for (const member of declaration.members) {
+      if (!ts.isPropertySignature(member)) continue
+      const name = nameOf(member.name)
+      if (name !== undefined && !group.fields.has(name)) group.fields.set(name, member)
+    }
+  }
+  return groups
+}
+
 function defaultFor(type?: ts.TypeNode): string {
   if (!type) return 'undefined'
   if (ts.isUnionTypeNode(type)) return defaultFor(type.types[0])
@@ -167,18 +185,17 @@ export function predict(anchor: string, code: string): Prediction {
 
   if (!syntaxIssues) {
     const checker = program.getTypeChecker()
-    const oldInterfaces = new Map(collect(before, ts.isInterfaceDeclaration).map((node) => [declarationKey(node, node.name.text), node]))
+    const oldInterfaces = interfaceFields(before)
     let objects: ts.ObjectLiteralExpression[] | undefined
     let accesses: ts.PropertyAccessExpression[] | undefined
-    for (const current of collect(after, ts.isInterfaceDeclaration)) {
-      const previous = oldInterfaces.get(declarationKey(current, current.name.text))
+    for (const [key, { declaration: current, fields }] of interfaceFields(after)) {
+      const previous = oldInterfaces.get(key)
       const symbol = checker.getSymbolAtLocation(current.name)
       if (!previous || !symbol) continue
-      const oldFields = previous.members.filter(ts.isPropertySignature)
-      const newFields = current.members.filter(ts.isPropertySignature)
-      const removed = oldFields.filter((old) => !newFields.some((field) => nameOf(field.name) === nameOf(old.name)))
-      const added = newFields.filter((field) => nameOf(field.name) !== undefined && field.type
-        && !oldFields.some((old) => nameOf(old.name) === nameOf(field.name)))
+      const oldFields = [...previous.fields.values()]
+      const newFields = [...fields.values()]
+      const removed = oldFields.filter((old) => !fields.has(nameOf(old.name)!))
+      const added = newFields.filter((field) => field.type && !previous.fields.has(nameOf(field.name)!))
       const rename = removed.length === 1 && added.length === 1
         && oldFields.indexOf(removed[0]) === newFields.indexOf(added[0])
         && removed[0].type?.getText() === added[0].type?.getText()

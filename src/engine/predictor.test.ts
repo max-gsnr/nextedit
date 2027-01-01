@@ -52,6 +52,20 @@ describe('scenario predictions', () => {
     expect(predict(before, after).hunks.map(({ line, insert }) => [line, insert])).toEqual([[3, ', open: false'], [5, ', open: false']])
   })
 
+  it.each(['timeout', 'retries'])('recognizes a rename of %s in merged interface declarations', (field) => {
+    const before = `interface Config { timeout: number }
+interface Config { retries: number }
+const config: Config = { timeout: 50, retries: 2 };
+log(config.${field});`
+    const after = before.replace(`${field}: number`, 'updated: number')
+    expect(predict(before, after).hunks.map(({ line, rule, remove, insert }) => [line, rule, remove, insert])).toEqual([
+      [3, 'field-renamed', field, 'updated'], [4, 'field-renamed', field, 'updated'],
+    ])
+    expect(predict(before, before + '\n').hunks).toEqual([])
+    const added = before.replace('retries: number', 'retries: number; active: boolean')
+    expect(predict(before, added).hunks.map(({ rule, insert }) => [rule, insert])).toEqual([['field-added', ', active: false']])
+  })
+
   it('removes the targeted argument and ignores shadowed functions and updated calls', () => {
     const before = 'function greet(name: string, loud: boolean, times: number) {}\ngreet("A", true, 1);\ngreet("B", 2);\n{ const greet = (...args: unknown[]) => {}; greet("C", true, 4); }'
     const after = before.replace(' loud: boolean,', '')
