@@ -129,6 +129,20 @@ ${defaultClause}  }
     expect(predict(before, scoped).hunks.map(({ line, rule, insert }) => [line, rule, insert])).toEqual([[4, 'field-renamed', 'tag']])
   })
 
+  it('does not delete a field that is still inherited after its redeclaration is removed', () => {
+    const before = `interface Root { inherited: number }
+interface Parent extends Root {}
+interface Child extends Parent { inherited: number; obsolete: string }
+const child: Child = { inherited: 1, obsolete: "remove me" };`
+    const withoutRedeclaration = before.replace('inherited: number; obsolete', 'obsolete')
+    expect(predict(before, withoutRedeclaration).hunks).toEqual([])
+    const withoutBoth = before.replace('inherited: number; obsolete: string', '')
+    const { hunks } = predict(before, withoutBoth)
+    expect(hunks).toHaveLength(1)
+    expect(hunks[0].remove).toBe(', obsolete: "remove me"')
+    expect(applyHunk(withoutBoth, hunks[0])).toContain('{ inherited: 1 }')
+  })
+
   it.each(['interface Token { text: string }', 'type Token = { text: string }'])('renames references to %s', (declaration) => {
     const before = `${declaration}\nconst value: Token = { text: "" };\ninterface Child extends Token {}\n{ type Token = number; const own: Token = 1; }`
     const after = before.replace('Token', 'Label')

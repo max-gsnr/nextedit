@@ -305,7 +305,11 @@ export function predict(anchor: string, code: string): Prediction {
       if (!previous || !symbol) continue
       const oldFields = [...previous.fields.values()]
       const newFields = [...fields.values()]
-      const removed = oldFields.filter((old) => !fields.has(nameOf(old.name)!))
+      const declaredType = ts.isInterfaceDeclaration(current) ? checker.getDeclaredTypeOfSymbol(symbol) : undefined
+      const removed = oldFields.filter((old) => {
+        const name = nameOf(old.name)!
+        return !fields.has(name) && !(declaredType && checker.getPropertyOfType(declaredType, name))
+      })
       const added = newFields.filter((field) => field.type && !previous.fields.has(nameOf(field.name)!))
       const rename = removed.length === 1 && added.length === 1
         && oldFields.indexOf(removed[0]) === newFields.indexOf(added[0])
