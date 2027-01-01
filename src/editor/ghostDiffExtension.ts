@@ -1,6 +1,6 @@
-import { Annotation, EditorSelection, EditorState, Prec, RangeSet, StateEffect, StateField, type Range, type Transaction } from '@codemirror/state'
+import { Annotation, EditorSelection, EditorState, Prec, RangeSet, StateEffect, StateField, Transaction, type Range } from '@codemirror/state'
 import { Decoration, EditorView, gutter, GutterMarker, keymap, WidgetType, type DecorationSet } from '@codemirror/view'
-import { indentLess, indentMore, invertedEffects, isolateHistory, simplifySelection } from '@codemirror/commands'
+import { indentLess, indentMore, invertedEffects, isolateHistory, redo, simplifySelection } from '@codemirror/commands'
 import type { PredictedHunk } from '../engine/predictor'
 import { readyPredictor } from '../engine/predictorLoader'
 
@@ -14,6 +14,9 @@ export const appliedPrediction = Annotation.define<{ last: boolean }>()
 export const dismissedPrediction = Annotation.define<PredictedHunk>()
 export const clearDismissals = StateEffect.define<null>()
 const changeAccepted = StateEffect.define<number>()
+const redoPredictionCaret = StateEffect.define<number>({
+  map: (position, changes) => changes.empty ? position : undefined,
+})
 const preserveDismissals = StateEffect.define<null>()
 const setPredictionBaseline = StateEffect.define<string>()
 export const reseededPrediction = Annotation.define<boolean>()
@@ -150,7 +153,7 @@ export function tabAction(view: EditorView, index?: number) {
   const next = target % Math.max(remaining.length, 1)
   const pos = remaining[next]?.from ?? changes.mapPos(hunk.to, 1)
   const effects: StateEffect<unknown>[] = [setGhosts.of({ hunks: remaining, active: next }), changeAccepted.of(1),
-    EditorView.scrollIntoView(pos, { y: 'nearest', yMargin: 60 })]
+    redoPredictionCaret.of(pos), EditorView.scrollIntoView(pos, { y: 'nearest', yMargin: 60 })]
   if (!remaining.length) {
     const code = nextDoc.toString()
     const result = readyPredictor()?.(view.state.field(predictionBaseline), code)
@@ -170,6 +173,20 @@ export function tabAction(view: EditorView, index?: number) {
 export function cycle(view: EditorView) {
   const state = view.state.field(ghostState)
   return state.hunks.length > 0 && gotoHunk(view, state, (state.active + 1) % state.hunks.length)
+}
+
+export function redoWithPredictionCaret(view: EditorView) {
+  return redo({
+    state: view.state,
+    dispatch(tr) {
+      const caret = tr.effects.find((effect) => effect.is(redoPredictionCaret))?.value
+      view.dispatch(tr)
+      if (caret !== undefined && caret !== view.state.selection.main.head) {
+        view.dispatch({ selection: EditorSelection.cursor(caret), scrollIntoView: true,
+          annotations: Transaction.addToHistory.of(false) })
+      }
+    },
+  })
 }
 
 export function dismiss(view: EditorView) {
@@ -214,9 +231,17 @@ export const ghostDiffExtension = [
   }),
   invertedEffects.of((tr) => tr.effects.flatMap<StateEffect<unknown>>((effect) => {
     if (effect.is(changeAccepted)) return [changeAccepted.of(-effect.value)]
+    if (effect.is(redoPredictionCaret)) return [effect]
     if (effect.is(preserveDismissals)) return [effect]
     if (effect.is(setPredictionBaseline)) return [setPredictionBaseline.of(tr.startState.field(predictionBaseline))]
     return []
+  })),
+  Prec.highest(EditorView.domEventHandlers({
+    beforeinput(event, view) {
+      if (event.inputType !== 'historyRedo') return false
+      event.preventDefault()
+      return redoWithPredictionCaret(view)
+    },
   })),
   gutter({
     class: 'cm-ghost-gutter',
@@ -228,6 +253,8 @@ export const ghostDiffExtension = [
     initialSpacer: () => badge,
   }),
   Prec.highest(keymap.of([
+    { key: 'Mod-y', mac: 'Mod-Shift-z', run: redoWithPredictionCaret, preventDefault: true },
+    { linux: 'Ctrl-Shift-z', run: redoWithPredictionCaret, preventDefault: true },
     { key: 'Tab', run: (view) => tabAction(view) || indentMore(view) },
     { key: 'Shift-Tab', run: (view) => cycle(view) || indentLess(view) },
     { key: 'Escape', run: (view) => {

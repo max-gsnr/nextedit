@@ -1,0 +1,30 @@
+diff --git a/src/engine/predictor.ts b/src/engine/predictor.ts
+--- a/src/engine/predictor.ts
++++ b/src/engine/predictor.ts
+@@ -439,12 +439,16 @@
+ let cachedBaseline: ReturnType<typeof baselineSnapshot> | undefined
+ let cachedPrediction: { anchor: string; code: string; hunks: PredictedHunk[]; syntaxIssues: number } | undefined
+
++function cloneHunk({ id, line, from, to, insert, remove, reason, rule, confidence }: PredictedHunk): PredictedHunk {
++  return { id, line, from, to, insert, remove, reason, rule, confidence }
++}
++
+ export function predict(anchor: string, code: string): Prediction {
+   const hunks: PredictedHunk[] = []
+   if (anchor === code) return { hunks, parseMs: 0, predictMs: 0, totalMs: 0, syntaxIssues: 0 }
+   const start = performance.now()
+   if (cachedPrediction?.anchor === anchor && cachedPrediction.code === code) {
+-    const hunks = cachedPrediction.hunks.map((hunk) => ({ ...hunk }))
++    const hunks = cachedPrediction.hunks.map(cloneHunk)
+     const totalMs = performance.now() - start
+     return { hunks, parseMs: 0, predictMs: totalMs, totalMs, syntaxIssues: cachedPrediction.syntaxIssues }
+   }
+@@ -706,7 +710,7 @@
+     }
+   }
+   hunks.sort((a, b) => a.from - b.from || a.to - b.to)
+-  cachedPrediction = { anchor, code, hunks: hunks.map((hunk) => ({ ...hunk })), syntaxIssues }
++  cachedPrediction = { anchor, code, hunks: hunks.map(cloneHunk), syntaxIssues }
+   const end = performance.now()
+   return { hunks, parseMs: parsed - start, predictMs: end - parsed, totalMs: end - start, syntaxIssues }
+ }

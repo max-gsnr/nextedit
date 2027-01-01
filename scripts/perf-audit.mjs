@@ -50,6 +50,8 @@ function buildHistoricalBundle(name, predictor) {
   }
   copyFileSync(predictor, join(dir, predictorPath))
   symlinkSync(join(root, 'node_modules'), join(dir, 'node_modules'), 'junction')
+  run('git', ['apply', '--no-index', '--reverse', '--whitespace=nowarn',
+    join(root, 'scripts', 'perf-fixtures', 'audit-r2-editor.patch')], dir)
   const editor = join(dir, 'src', 'editor', 'ghostDiffExtension.ts')
   const changed = readFileSync(editor, 'utf8')
   const restored = changed.replace('remaining[next]?.from ?? changes.mapPos(hunk.to, 1)',
@@ -86,7 +88,8 @@ function audit() {
     else run('npm', ['run', 'build'])
   }
   const final = join(root, predictorPath)
-  const fixed = makeVariant('fixed', final, [...appliedRound4].reverse(), true)
+  const auditR1 = makeVariant('audit-r1', final, 'audit-r2-array-wrapper', true)
+  const fixed = makeVariant('fixed', auditR1, [...appliedRound4].reverse(), true)
   const round3 = makeVariant('round3', fixed, 'audit-fixed-array', true)
   const round2 = makeVariant('round2', round3, 'round3-alloc', true)
   const round1 = makeVariant('round1', round2, 'round1')
@@ -110,7 +113,11 @@ function audit() {
     chunkPrefix: makeVariant('chunk-prefix', fixed, 'audit-chunk-prefix'),
     lazyIndex: makeVariant('lazy-index', fixed, 'audit-lazy-index'),
   }
-  const variants = { ...previous, fixed, ...candidates, final }
+  const reviewCandidates = {
+    hunkCopy: makeVariant('hunk-copy', auditR1, 'audit-r2-hunk-copy'),
+    indexMerge: makeVariant('index-merge', auditR1, 'audit-r2-index-merge'),
+  }
+  const variants = { ...previous, fixed, ...candidates, auditR1, ...reviewCandidates, final }
   const parity = node(['scripts/bench-parity.mjs', original, round1,
     ...Object.entries(variants).filter(([name]) => name !== 'original' && name !== 'round1').map(([, path]) => path)])
   const full = makeVariant('full-parse', fixed, [])
@@ -122,7 +129,8 @@ function audit() {
     throw new Error('Full-parse parity control was not constructed')
   }
   writeFileSync(full, fullSource)
-  const reparseParity = node(['scripts/bench-reparse-parity.mjs', full, fixed, ...Object.values(candidates), final])
+  const reparseParity = node(['scripts/bench-reparse-parity.mjs', full, fixed, ...Object.values(candidates), auditR1,
+    ...Object.values(reviewCandidates), final])
   const samples = quick ? '12' : '160'
   const runs = Object.fromEntries(Object.keys(variants).map((name) => [name, []]))
   for (let i = 0; i < repeat; i++) {

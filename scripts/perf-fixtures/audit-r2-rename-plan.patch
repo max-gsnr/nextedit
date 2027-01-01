@@ -1,0 +1,30 @@
+diff --git a/src/engine/predictor.ts b/src/engine/predictor.ts
+--- a/src/engine/predictor.ts
++++ b/src/engine/predictor.ts
+@@ -507,14 +507,14 @@
+         && oldFields.indexOf(removed[0]) === newFields.indexOf(added[0])
+         && removed[0].type?.getText() === added[0].type?.getText()
+       if (!added.length && !removed.length) continue
+-      const required = added.filter((field) => !field.questionToken)
++      const required = rename ? [] : added.filter((field) => !field.questionToken)
+         .map((field) => ({ field, name: nameOf(field.name)! }))
+-      const removedNames = new Set(removed.map((field) => nameOf(field.name)))
++      const removedNames = rename ? undefined : new Set(removed.map((field) => nameOf(field.name)))
++      const oldName = rename ? nameOf(removed[0].name) : undefined
+       const newName = rename ? nameOf(added[0].name) : undefined
+       for (const obj of currentIndex.objects) {
+         if (!matchesObject(obj, symbol, checker)) continue
+         if (rename) {
+-          const oldName = nameOf(removed[0].name)
+           const key = obj.properties.find((prop) => prop.name && nameOf(prop.name) === oldName)
+           if (key?.name && !hasProperty(obj, newName!)) {
+             const replacement = ts.isShorthandPropertyAssignment(key)
+@@ -523,7 +523,7 @@
+           }
+         } else {
+           const obsolete = removed.length
+-            ? obj.properties.findIndex((prop) => prop.name && removedNames.has(nameOf(prop.name)))
++            ? obj.properties.findIndex((prop) => prop.name && removedNames!.has(nameOf(prop.name)))
+             : -1
+           if (obsolete >= 0) {
+             const { from, to } = objectPropertyRange(obj, obsolete, code)

@@ -72,6 +72,30 @@ function typeErrors(code: string) {
 }
 
 describe('accepted AST predictions on custom TypeScript', () => {
+  it.each(['Array', 'ReadonlyArray', 'OtherList'])('matches Item in the element intersection of %s', (name) => {
+    const anchor = [
+      'export {};',
+      `type ${name}<T> = { [index: number]: T & { note?: string } };`,
+      'interface Item { count: number }',
+      `const items: ${name}<Item> = [{ count: 1 }];`,
+    ].join('\n')
+    const code = anchor.replace('count: number', 'count: number; active: boolean')
+    const { hunks } = predict(anchor, code)
+    expect(hunks).toMatchObject([{ line: 4, insert: ', active: false' }])
+    expect(typeErrors([...hunks].reverse().reduce(applyHunk, code))).toEqual([])
+  })
+
+  it('does not insert a field default when an intersected wrapper constrains that field', () => {
+    const anchor = [
+      'export {};',
+      'type OtherList<T> = { [index: number]: T & { active?: string } };',
+      'interface Item { count: number }',
+      'const items: OtherList<Item> = [{ count: 1 }];',
+    ].join('\n')
+    const code = anchor.replace('count: number', 'count: number; active: boolean')
+    expect(predict(anchor, code).hunks).toEqual([])
+  })
+
   it.each(['Array', 'ReadonlyArray'])('matches a globally augmented standard %s', (name) => {
     const anchor = [
       'export {};',
@@ -410,6 +434,24 @@ describe('editor data', () => {
 })
 
 describe('model provider', () => {
+  it.each([
+    [2, 2, 'ß'],
+    [2, 3, ''],
+    [1, 2, ''],
+    [4, 4, '\ud800'],
+    [4, 4, '\udc00'],
+  ])('rejects malformed UTF-16 model edits from %i to %i', (from, to, insert) => {
+    const code = 'é🚀中'
+    const hunk = { from, to, insert, remove: code.slice(from, to), reason: 'Model edit' }
+    expect(() => parseModelHunks(JSON.stringify({ hunks: [hunk] }), code)).toThrow('Invalid or stale')
+  })
+
+  it('accepts an astral replacement at valid UTF-16 boundaries', () => {
+    const code = 'é🚀中'
+    const hunk = { from: 1, to: 3, insert: '𝔘', remove: '🚀', reason: 'Model edit' }
+    expect(parseModelHunks(JSON.stringify({ hunks: [hunk] }), code)).toMatchObject([hunk])
+  })
+
   it('validates exact offsets, stale text, overlaps and empty results', () => {
     expect(parseModelHunks('{"hunks":[]}', 'abc')).toEqual([])
     const hunk = { from: 1, to: 2, insert: 'x', remove: 'b', reason: 'Change b' }

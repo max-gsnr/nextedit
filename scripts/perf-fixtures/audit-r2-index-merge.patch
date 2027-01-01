@@ -1,0 +1,34 @@
+diff --git a/src/engine/predictor.ts b/src/engine/predictor.ts
+--- a/src/engine/predictor.ts
++++ b/src/engine/predictor.ts
+@@ -344,7 +344,9 @@
+ }
+
+ type AstIndex = ReturnType<typeof collectIndex>
+-const candidateLists = ['fieldDeclarations', 'functions', 'aliases', 'identifiers', 'objects', 'accesses', 'calls', 'switches', 'literals'] as const
++function appendNodes<T extends ts.Node>(output: T[], nodes: readonly T[]) {
++  for (let i = 0; i < nodes.length; i++) output.push(nodes[i])
++}
+ let statementIndices = new WeakMap<ts.Node, AstIndex>()
+
+ function indexSource(file: ts.SourceFile, references: boolean) {
+@@ -363,10 +365,15 @@
+     for (const [path, declaration] of item.declarations) {
+       index.declarations.set(path ? `${prefix}/${path}` : prefix, declaration)
+     }
+-    for (const key of candidateLists) {
+-      const output: ts.Node[] = index[key]
+-      for (const node of item[key]) output.push(node)
+-    }
++    appendNodes(index.fieldDeclarations, item.fieldDeclarations)
++    appendNodes(index.functions, item.functions)
++    appendNodes(index.aliases, item.aliases)
++    appendNodes(index.identifiers, item.identifiers)
++    appendNodes(index.objects, item.objects)
++    appendNodes(index.accesses, item.accesses)
++    appendNodes(index.calls, item.calls)
++    appendNodes(index.switches, item.switches)
++    appendNodes(index.literals, item.literals)
+   })
+   statementIndices = next
+   return { ...index, interfaces: interfaceFields(file, index.fieldDeclarations) }
