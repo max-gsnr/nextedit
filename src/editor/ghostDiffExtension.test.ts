@@ -5,6 +5,27 @@ import { expect, it, vi } from 'vitest'
 import { predict } from '../engine/predictor'
 import { acceptedCount, ghostDiffExtension, ghostState, predictionBaseline, setGhosts, tabAction } from './ghostDiffExtension'
 
+it('keeps refactoring predictions when pasting a single field name', () => {
+  const original = 'interface Config { timeoutMs: number }\nconst config: Config = { timeoutMs: 500 };\nconfig.timeoutMs;'
+  const from = original.indexOf('timeoutMs')
+  const state = EditorState.create({ doc: original, extensions: ghostDiffExtension }).update({
+    changes: { from, to: from + 'timeoutMs'.length, insert: 'requestTimeoutMs' },
+    userEvent: 'input.paste',
+  }).state
+  expect(state.field(predictionBaseline)).toBe(original)
+  expect(predict(original, state.doc.toString()).hunks.map(({ insert }) => insert)).toEqual(['requestTimeoutMs', 'requestTimeoutMs'])
+})
+
+it('seeds the baseline from a substantial multiline paste without a selection', () => {
+  const original = '// Custom code\n'
+  const custom = 'interface Account {\n  name: string;\n}\nconst account: Account = { name: "Lee" };'
+  const state = EditorState.create({ doc: original, extensions: ghostDiffExtension }).update({
+    changes: { from: original.length, insert: custom },
+    userEvent: 'input.paste',
+  }).state
+  expect(state.field(predictionBaseline)).toBe(original + custom)
+})
+
 it.each(['input.paste', 'input'])('seeds an undoable baseline on a custom document replacement (%s)', (userEvent) => {
   const original = 'function demo() {}\ndemo();'
   const custom = 'function custom() {}\ncustom();'

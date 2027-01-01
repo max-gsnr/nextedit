@@ -172,10 +172,12 @@ export const ghostDiffExtension = [
   EditorState.transactionExtender.of((tr) => {
     if (!tr.docChanged || tr.annotation(appliedPrediction) || tr.isUserEvent('undo') || tr.isUserEvent('redo')) return null
     let replaced = 0
+    let pastedBlock = false
     tr.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
       if (inserted.length) replaced += to - from
+      if (inserted.lines > 3 && tr.isUserEvent('input.paste')) pastedBlock = true
     })
-    if (!tr.isUserEvent('input.paste') && replaced <= tr.startState.doc.length / 2) return null
+    if (!pastedBlock && replaced <= tr.startState.doc.length / 2) return null
     return {
       effects: setPredictionBaseline.of(tr.newDoc.toString()),
       annotations: [reseededPrediction.of(true), isolateHistory.of('full')],
