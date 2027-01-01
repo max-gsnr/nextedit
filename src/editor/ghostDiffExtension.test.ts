@@ -43,6 +43,31 @@ it.each([0, 1])('keeps hunk %i dismissed when a later accept is undone and redon
   expect(suggestions().map(({ line }) => line)).toEqual(originalLines)
 })
 
+it('keeps an adjacent insertion dismissed after undo restores deleted text before it', () => {
+  const view = {
+    state: EditorState.create({ doc: 'abc', extensions: [history(), ghostDiffExtension] }),
+    dispatch(spec: TransactionSpec | Transaction) {
+      view.state = (spec instanceof Transaction ? spec : view.state.update(spec)).state
+    },
+    focus() {},
+  }
+  const editor = view as unknown as EditorView
+  const defaults = { line: 1, rule: 'model', confidence: 1 } as const
+  const deletion = { ...defaults, id: 'delete', from: 1, to: 2, insert: '', remove: 'b', reason: 'Delete b' }
+  const insertion = { ...defaults, id: 'insert', from: 2, to: 2, insert: 'x', remove: '', reason: 'Insert x' }
+  view.dispatch({ effects: setGhosts.of({ hunks: [deletion, insertion], active: 1 }) })
+  expect(dismiss(editor)).toBe(true)
+  expect(tabAction(editor)).toBe(true)
+  expect(view.state.doc.toString()).toBe('ac')
+  expect(visiblePredictions(view.state, [{ ...insertion, from: 1, to: 1 }])).toEqual([])
+
+  expect(undo(editor)).toBe(true)
+  expect(view.state.doc.toString()).toBe('abc')
+  expect(visiblePredictions(view.state, [deletion, insertion])).toEqual([deletion])
+  expect(redo(editor)).toBe(true)
+  expect(visiblePredictions(view.state, [{ ...insertion, from: 1, to: 1 }])).toEqual([])
+})
+
 it('keeps refactoring predictions when pasting a single field name', () => {
   const original = 'interface Config { timeoutMs: number }\nconst config: Config = { timeoutMs: 500 };\nconfig.timeoutMs;'
   const from = original.indexOf('timeoutMs')

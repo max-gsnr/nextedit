@@ -42,7 +42,7 @@ export const dismissedHunks = StateField.define<readonly PredictedHunk[]>({
     if (!tr.docChanged || !hunks.length) return hunks
     if (!tr.effects.some((effect) => effect.is(changeAccepted) || effect.is(preserveDismissals))) return []
     return hunks.map((hunk) => ({
-      ...hunk, from: tr.changes.mapPos(hunk.from, 1), to: tr.changes.mapPos(hunk.to, -1),
+      ...hunk, from: tr.changes.mapPos(hunk.from, 1), to: tr.changes.mapPos(hunk.to, hunk.from === hunk.to ? 1 : -1),
     }))
   },
 })
