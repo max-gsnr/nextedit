@@ -1,28 +1,42 @@
 import { readFileSync, readdirSync } from 'node:fs'
-import { performance } from 'node:perf_hooks'
+import { performance, PerformanceObserver } from 'node:perf_hooks'
+import { pathToFileURL } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import ts from 'typescript'
-import { predict } from '../src/engine/predictor.ts'
 import { scenarios, simulateFirstEdit } from '../src/scenarios/index.ts'
 
+const { predict } = await import(process.env.BENCH_PREDICTOR
+  ? pathToFileURL(process.env.BENCH_PREDICTOR).href
+  : '../src/engine/predictor.ts')
+
 const samples = Number(process.env.BENCH_SAMPLES ?? 160)
+const only = process.env.BENCH_ONLY && process.env.BENCH_ONLY.split('|')
 const warmup = 30
 const rows = []
+const traces = new Map()
+const gc = []
+const observer = process.env.BENCH_GC && new PerformanceObserver((list) => gc.push(...list.getEntries()))
+if (observer) observer.observe({ entryTypes: ['gc'] })
 
 function measure(name, input, invoke, count = samples) {
+  if (only && !only.includes(name)) return
   for (let i = -warmup; i < 0; i++) invoke(input(i))
   const values = []
+  const trace = observer ? [] : undefined
   let consumed = 0
   for (let i = 0; i < count; i++) {
     const args = input(i)
     const start = performance.now()
     consumed += invoke(args)
-    values.push((performance.now() - start) * 1000)
+    const end = performance.now()
+    values.push((end - start) * 1000)
+    trace?.push({ start, end })
   }
   values.sort((a, b) => a - b)
   const mean = values.reduce((a, b) => a + b, 0) / count
   rows.push({ name, count, median: values[Math.ceil(count * .5) - 1], mean,
     p95: values[Math.ceil(count * .95) - 1], opsPerSec: 1e6 / mean, consumed })
+  if (trace) traces.set(name, trace)
 }
 
 const run = ([before, after]) => predict(before, after).hunks.length
@@ -61,6 +75,22 @@ const bundles = process.env.BENCH_SKIP_BUNDLE ? [] : (() => {
     return { name, initial: initial.has(name), bytes: file.length, gzipBytes: gzipSync(file).length }
   })
 })()
+
+if (observer) {
+  await new Promise((resolve) => setImmediate(resolve))
+  await new Promise((resolve) => setImmediate(resolve))
+  observer.disconnect()
+  for (const row of rows) {
+    const samples = traces.get(row.name)
+    const tail = samples.filter(({ start, end }) => (end - start) * 1000 >= row.p95)
+    const overlaps = (entry, start, end) => entry.startTime < end && entry.startTime + entry.duration > start
+    row.gc = {
+      samplesWithGC: samples.filter(({ start, end }) => gc.some((entry) => overlaps(entry, start, end))).length,
+      tailSamples: tail.length,
+      tailSamplesWithGC: tail.filter(({ start, end }) => gc.some((entry) => overlaps(entry, start, end))).length,
+    }
+  }
+}
 
 if (process.env.BENCH_JSON) {
   console.log(JSON.stringify({ node: process.version, rows, bundles }, null, 2))

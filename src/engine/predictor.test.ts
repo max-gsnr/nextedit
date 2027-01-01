@@ -6,6 +6,31 @@ import { modelEndpoint, OpenAICompatibleProvider, parseModelHunks } from './llmB
 import { applyHunk, predict } from './predictor'
 
 describe('prediction reuse', () => {
+  it('updates reused statement positions and scope after edits, undo, and syntax recovery on large documents', () => {
+    const filler = 'const untouched = 1; // ' + 'x'.repeat(33_000)
+    const anchor = [
+      'interface Item { count: number }',
+      'function read(value: number) { return value }',
+      filler,
+      'const item: Item = { count: read(1) };',
+    ].join('\n')
+    const edited = anchor.replace('count: number', 'count: number; active: boolean').replace('read(value:', 'read(amount:')
+    const original = predict(anchor, edited)
+    expect(original.hunks.map(({ rule, insert }) => [rule, insert])).toEqual([
+      ['parameter-renamed', 'amount'], ['field-added', ', active: false'],
+    ])
+    const moved = '\r\n// 😀\n' + edited
+    const shift = moved.length - edited.length
+    expect(predict(anchor, moved).hunks.map(({ from, to, line }) => [from, to, line])).toEqual(
+      original.hunks.map(({ from, to, line }) => [from + shift, to + shift, line + 2]),
+    )
+    const changedType = moved.replace('const item: Item', 'const item: { count: number }')
+    expect(predict(anchor, changedType).hunks.map(({ rule }) => rule)).toEqual(['parameter-renamed'])
+    expect(predict(anchor, changedType + '\nconst broken =').syntaxIssues).toBeGreaterThan(0)
+    expect(predict(anchor, edited).hunks).toEqual(original.hunks)
+    expect(predict(edited, edited + '\n// clean').hunks).toEqual([])
+  })
+
   it('serves exact repeats without exposing cached hunks and invalidates on either input', () => {
     const anchor = 'interface Item { count: number }\nconst item: Item = { count: 1 };'
     const code = anchor.replace('count: number', 'count: number; active: boolean')

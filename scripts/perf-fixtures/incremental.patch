@@ -1,0 +1,40 @@
+diff --git a/src/engine/predictor.ts b/src/engine/predictor.ts
+index fbb3332..6da92a4 100644
+--- a/src/engine/predictor.ts
++++ b/src/engine/predictor.ts
+@@ -24,6 +24,26 @@ export interface Prediction {
+
+ const fileName = 'file.ts'
+ const parse = (code: string) => ts.createSourceFile(fileName, code, ts.ScriptTarget.Latest, true)
++let lastSource: { anchor: string; file: ts.SourceFile } | undefined
++
++function parseCurrent(anchor: string, code: string) {
++  const previous = lastSource?.anchor === anchor ? lastSource.file : undefined
++  let file: ts.SourceFile
++  if (previous) {
++    const limit = Math.min(previous.text.length, code.length)
++    let start = 0
++    while (start < limit && previous.text.charCodeAt(start) === code.charCodeAt(start)) start++
++    let oldEnd = previous.text.length
++    let newEnd = code.length
++    while (oldEnd > start && newEnd > start && previous.text.charCodeAt(oldEnd - 1) === code.charCodeAt(newEnd - 1)) {
++      oldEnd--
++      newEnd--
++    }
++    file = ts.updateSourceFile(previous, code, ts.createTextChangeRange(ts.createTextSpan(start, oldEnd - start), newEnd - start))
++  } else file = parse(code)
++  lastSource = { anchor, file }
++  return file
++}
+ const options = { noLib: true, noResolve: true, target: ts.ScriptTarget.Latest }
+ const libName = 'nextedit-lib.d.ts'
+ const lib = ts.createSourceFile(libName, 'interface Array<T> { length: number; [index: number]: T }\ninterface ReadonlyArray<T> { readonly length: number; readonly [index: number]: T }', ts.ScriptTarget.Latest, true)
+@@ -373,7 +393,7 @@ export function predict(anchor: string, code: string): Prediction {
+     const totalMs = performance.now() - start
+     return { hunks, parseMs: 0, predictMs: totalMs, totalMs, syntaxIssues: cachedPrediction.syntaxIssues }
+   }
+-  const after = parse(code)
++  const after = parseCurrent(anchor, code)
+   const program = programFor(after)
+   const syntaxIssues = program.getSyntacticDiagnostics(after).length
+   const parsed = performance.now()

@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "perf:audit": "node scripts/perf-audit.mjs",
     "check": "npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
