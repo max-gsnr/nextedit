@@ -2,7 +2,7 @@
 
 ## Goal and verdict
 
-Keep the editor responsive while generating the same context-aware TypeScript suggestions, and let the editor render without waiting for the TypeScript compiler to download and evaluate. **100× was measured on exact-repeat predictions, not on distinct edits.** Distinct built-in edits improved 1.33–2.43× in median latency; the 20-edit burst improved 1.33×. The audit establishes limits under the current full-reparse design, not a proof that further improvements are impossible.
+Keep the editor responsive while generating the same context-aware TypeScript suggestions, and let the editor render without waiting for the TypeScript compiler to download and evaluate. **100× was measured on exact-repeat predictions, not on distinct edits.** In round one, distinct built-in edits improved 1.33–2.43× in median latency and the 20-edit burst improved 1.33×. Rounds two and three test incremental parsing, program reuse and hot allocation sites. The measurements do not prove no further improvement is possible.
 
 ## Reproduce
 
@@ -16,11 +16,11 @@ BENCH_JSON=1 taskset -c 1 node scripts/bench.mjs
 npm run check # typecheck, tests, production build
 ```
 
-On Linux choose an available logical CPU instead of CPU 1 if needed. On other platforms omit `taskset -c 1`. To reproduce the baseline, build commit `06e8ce65a9611c2f6344ae9296fc547fdc51334c` in a separate worktree and copy this revision's `scripts/bench.mjs` into its `scripts/` directory before running it. Use `BENCH_SKIP_BUNDLE=1` between engine-only changes to avoid measuring a stale build. `BENCH_SAMPLES` changes the sample count; keep it at the default for these comparisons.
+On Linux choose an available logical CPU instead of CPU 1 if needed. On other platforms omit `taskset -c 1`. Reconstruct the historical engines from the supplied patches with `BENCH_CPU=1 npm run --silent perf:audit -- --history`; no Git history is required. Use `BENCH_SKIP_BUNDLE=1` between engine-only changes to avoid measuring a stale build. `BENCH_SAMPLES` changes the sample count; keep it at the default for these comparisons.
 
 Measured on x86-64 Linux, Intel Xeon, pinned to logical CPU 1, in a new Node process per iteration. The benchmark uses 30 warmup operations, then 160 timed samples per row (1,600 for exact-repeat and no-op). The five built-ins apply the demo edit, with a unique trailing comment per sample to avoid exact-result hits. The burst appends 20 characters successively after the triggering edit against an unchanged baseline; one operation is **all 20 calls**, not one keystroke. The synthetic files add a required interface field to many object literals and rename a parameter in the same edit. Inputs are generated outside the timed intervals. Throughput is 1,000,000 divided by mean microseconds; p95 uses nearest rank. Consumed hunk/statement counts matched across iterations, a sanity check rather than an equivalence proof; unit tests verify suggestion content and check accepted custom edits with TypeScript. These measurements include V8 warmup/GC variability and are not browser input-to-paint, memory, bandwidth, or CPU occupancy measurements.
 
-### Baseline vs. final
+### Round 1 baseline vs. final (historical)
 
 Cells are **median µs / mean µs / p95 µs / ops/sec**. Speedup is the ratio of median latencies, computed before rounding.
 
@@ -80,7 +80,7 @@ Initial JS was 6.46× smaller raw and 5.71× smaller gzipped (82.5% fewer compre
 | Keep TypeScript's existing cached line-map lookup for hunk positions. | `add()` already calls `SourceFile.getLineAndCharacterOfPosition`; there is no per-hunk full-document split to remove. Formatting helpers search backward only where a hunk needs indentation. | Avoid replacing a cached lookup or changing line-ending/formatting behavior without evidence. | Very long individual lines could make backward scans costly. | Add an extreme-line-length fixture and profile before sharing a cached preceding-newline lookup across formatting helpers. |
 | Load the predictor dynamically after the editor mounts. | Static value imports in the editor, app and model backend pulled the compiler into the initial JS; initial gzip was 1,264.131 kB. | A dynamic import yields a real async edge without adding bundler configuration. Concurrent callers share the import; after loading, prediction and Tab acceptance remain synchronous. While loading, revision checks suppress stale results after typing, undo or switching scenarios. | The first suggestion can wait on a slow connection; download/evaluation still costs time later. A missing chunk leaves editing available but prediction unavailable. | Profile editor-ready and first-hunk latency separately on throttled browsers. Surface loading and failure states; later attempts can retry the wrapper, but a browser-cached module evaluation error or old deployed asset URL may require a reload. Retain hashed assets across deployments if chunk loss occurs. |
 
-## Limits and next experiments
+## Round 1 limits and proposed experiments (historical)
 
 For a distinct valid edit, this implementation still calls `ts.createSourceFile` once on current source with parents enabled. A separately timed parse of the same current text estimates its share; subtracting medians is an **approximation**, not a measured per-call phase split. The residual includes program creation, diagnostics, binding/checking, AST indexing, rule matching, hunk construction and sorting, and timing/allocation overhead:
 
@@ -99,17 +99,17 @@ Next experiments, in priority order:
 4. **Use a Tree-sitter WASM incremental parser or Rust/WASM lexer only after profiling.** A structural/lexical gate could bypass full work for a proven subset, but neither provides TypeScript contextual semantics, and malformed inputs, comments/directives, aliases and shadowing need fallback. Grammar duplication, JS↔WASM copying and extra startup bytes could negate the gains. Compare against TypeScript incremental parsing first.
 5. **Bound rendering under huge output.** Virtualize suggestion panels or defer offscreen decorations if Chromium shows rendering dominates; keep navigation/acceptance semantics intact. Deliberately limiting generated hunks changes the feature and is not a like-for-like speedup.
 
-These experiments remain open. The measured data rule out 100× for the tested large distinct edits **if** the full parser stays on every request at the observed cost; they do not rule out meaningful further improvements.
+These were proposed after round one, not the current list of open experiments. The measured data ruled out 100× for the tested large distinct edits **if** the full parser stayed on every request at the observed cost; they did not rule out meaningful further improvements.
 
 ## Round 2 — removing full parsing and repeated tree walks
 
 Round 2 supersedes the full-reparse assumption for **localized edits on large documents**. It still makes no universal optimality claim. Reproduce the comparison with Node 24.24.0, the lockfile dependencies installed, and Git available:
 
 ```sh
-BENCH_CPU=1 npm run --silent perf:audit
+BENCH_CPU=1 npm run --silent perf:audit -- --history
 ```
 
-Use an allowed CPU number on Linux; omit `BENCH_CPU` to run without `taskset`. After an initial `npm ci`, this one command builds production, reconstructs the original and round-one engines and rejected candidates from repository-local patches (no Git history or network needed), checks decision parity, and emits JSON with per-run latency, p95 bounds, worker round trips, attribution profiles, and bundle bytes. It runs five repetitions each for original, round one and final, three for each experimental variant, plus separately instrumented runs. A shorter wiring check is `npm run --silent perf:audit -- --quick`; its timings are not comparable with the full runs.
+Use an allowed CPU number on Linux; omit `BENCH_CPU` to run without `taskset`. After an initial `npm ci`, this one command builds production, reconstructs the historical engines and rejected candidates from repository-local patches (no Git history or network needed), checks decision parity, and emits JSON with per-run latency, p95 bounds, worker round trips, attribution profiles, and bundle bytes. It adds five repetitions each for original and round one and three for each round-two experimental variant to the round-three audit. The `round2` output is the final engine in this historical section. A shorter wiring check is `npm run --silent perf:audit -- --quick --history`; its timings are not comparable with the full runs.
 
 The Node audit compares **every hunk field and syntax count**, not just checksums. Its deterministic corpus includes built-in accept chains, repeat/unchanged inputs, scope changes, added and deleted statements, invalid edits and recovery, Unicode and offsets, CRLF, and 1,000-/3,000-line documents. The reference is the pre-optimization predictor. The test suite independently checks accepted TypeScript with the strict checker and validates one large undo/recovery sequence. Neither finite test set proves all possible TypeScript documents equivalent; rerun both if the compiler version or engine changes.
 
@@ -188,7 +188,7 @@ Production JS: **665,293 raw / 221,466 gzip bytes initial**; **3,610,022 raw / 1
 
 The profiler below uses exclusive buckets assigned by sampled stack ownership in separate CPU 0 processes. It covers 160 warm steady-state predictions after 30 warmups. Sampled time is not the same as benchmark wall time, and a stack category is not a causal allocation profile. Even eliminating the current parser/diff category entirely would leave about 90% of sampled time in these workloads. There is no machine-independent microsecond floor: the defensible constraints are the work that must still occur to preserve today’s behavior. Localized edits can reuse syntax, but a global edit can change every semantic match, and sending or producing N hunks already takes work proportional to N.
 
-### Per-hot-spot summary
+### Round 2 per-hot-spot summary (historical)
 
 Shares are **1,000 lines / 3,000 lines** of attributed profile duration. No exact zero-headroom claim is made for untested optimizations.
 
@@ -203,3 +203,72 @@ Shares are **1,000 lines / 3,000 lines** of attributed profile duration. No exac
 | Rule dispatch, allocation and unclassified predictor work | 7.95% / 8.38% | Round-one exact-pair cache and declaration gates retained. No new unsafe text-only shortcut. | Cannot skip pending rules solely because the most recent edit is in trivia: the original baseline delta may still imply hunks. Finer sampling can identify any substantial residual bucket. |
 | Harness and other sampled time | 6.70% / 4.34% | Separated from predictor attribution, not treated as removable engine cost. | Clock/profiler overhead, engine/runtime scheduling and input setup affect measurements. Chrome input-to-paint and rendering were not measured. |
 | Main-thread placement / worker IPC | Not in synchronous profile | C rejected for production: 1,000-line median 7,382.461 µs direct vs 8,392.131 µs end-to-end worker; latter frees compute time on caller. | Offloading cannot remove the computation and needs result transfer/versioning and an undo-safe final acceptance path. A browser trace could still justify selectively offloading large documents. |
+
+## Round 3 — compiler reuse and allocation
+
+On Node 24.24.0 with the lockfile installed:
+
+```sh
+BENCH_CPU=1 npm run --silent perf:audit
+```
+
+The audit reconstructs the round-two source and experimental variants from the supplied patches, without Git history. It compares every hunk field and syntax issue count against the original predictor for the same 1,537 edits, then runs each round-three variant five times in separate pinned processes, alternating variant order. The default report contains all rows with median, mean, p95, per-run p95s, throughput and bundle bytes; GC overlap, allocation sampling, and worker/CPU profiles run separately so instrumentation does not affect the primary timing runs. Add `-- --history` to also benchmark previous rounds. A standalone production run is `BENCH_JSON=1 taskset -c 1 node scripts/bench.mjs` after building.
+
+### What reuse means in this compiler
+
+The previous program is supplied to the TypeScript 5.9.3 implementation for successive large documents on the same anchor. It is a real compiler reuse path: the compiler compares its roots/options and calls `tryReuseStructureFromOldProgram` to reconcile source files. However, `getTypeChecker` initializes a checker per new program, and `initializeTypeChecker` visits every source file. The binder skips a source file when it already has `locals`, not when one of its statements was reused. A changed single document is one new source file, including when its parser reused most statements. The only other root is the fixed two-interface mini-lib, whose bound source file is already shared without `oldProgram`. The locked compiler’s language-service implementation itself calls `createProgram` with `oldProgram: program` and then `program.getTypeChecker()` for changed versions; adding a language-service wrapper with these same roots does not introduce statement-level checking. These are properties of the compiler version and this host, not assertions about multi-file TypeScript projects.
+
+### Decisions and failure modes
+
+| Candidate | Goal and problem | Why this design | Risk and remedy |
+|---|---|---|---|
+| Previous program (`round3-program.patch`) | Avoid rebuilding project structure and semantic state on repeated large edits; prior checker/binder/object matching represented 31–32% of sampled time. | Use the compiler-supported invalidation path, keeping at most one previous program and never passing it between anchors or into small files. | Holding the program pins its checker and source graph until the next prediction. Do not retain it if there is no measured win; never force old symbols or reuse a checker after changing its source. Partitioning arbitrary pasted source would change module/scope semantics without a separate equivalence proof. |
+| Direct annotated initializer (`round3-context.patch`) | Skip contextual resolution for object literals directly initialized as the target interface; leave the general checker path for nested, inferred and generic applications. | Require a direct initializer, a reference without explicit type arguments, and the compiler-resolved declaration symbol, not a name comparison. | A successful corpus does not establish equivalence for all contextual typing, merging, defaults, and invalid programs. Reject unless it consistently wins on the target tail; keep the general checker as the reference. |
+| Canonical boolean literal spelling (`round3-alloc.patch`) | Avoid allocating a TypeScript printer, writer and type-node graph per boolean placeholder. A sampling run identified these stacks under `defaultFor`; a large field addition reaches that code once per matching object. | Only bypass formatting for the two exact canonical objects exposed by the checker (`getFalseType` / `getTrueType`). Keep the old formatter for all other BooleanLiteral-flagged representations, and preserve earlier enum/union logic. No cross-edit type state. | If another representation appears after a compiler upgrade, it falls back to the formatter. Re-run parity and explicit `true`/`false` tests before changing the compiler. Heap estimates are not live or retained heap, and do not by themselves prove lower p95. |
+
+### Five-run adoption check
+
+CPU 1, Node 24.24.0, 160 samples per distinct-edit row per process. Values are median-of-five **median / p95 in µs**. The audit printed `Matched all hunk fields and syntax diagnostics on 1537 edits for each of 5 candidate(s)` (round one, round two, both rejected round-three experiments, and the kept final source). All three prototypes independently ran `npm run check` with 61 tests; the final source with the two literal tests ran 63.
+
+| Workload | Round two | Previous program | Annotated initializer | Canonical boolean (final) |
+|---|---:|---:|---:|---:|
+| Interface field | 795.783 / 3,791.714 | 812.751 / 4,016.975 | 807.223 / 3,763.067 | 847.033 / 3,818.873 |
+| Function signature | 622.298 / 2,323.610 | 649.047 / 2,557.445 | 616.051 / 2,368.198 | 647.610 / 2,754.028 |
+| Parameter rename | 535.841 / 3,705.209 | 555.569 / 4,845.110 | 534.589 / 3,841.760 | 558.775 / 4,429.139 |
+| Union & switch | 254.269 / 2,191.635 | 262.682 / 1,900.421 | 258.479 / 2,024.871 | 255.214 / 1,755.733 |
+| Property rename | 355.551 / 2,557.232 | 365.741 / 2,099.082 | 353.967 / 2,510.588 | 374.802 / 2,499.103 |
+| 20-keystroke burst | 6,471.436 / 41,358.645 | 6,714.053 / 38,094.326 | 6,278.450 / 39,346.125 | 6,628.978 / 42,180.244 |
+| 1,000 lines | 7,172.459 / 16,799.138 | 7,149.963 / 15,984.967 | 7,116.860 / 13,555.651 | **6,302.509 / 16,432.962** |
+| 3,000 lines | 30,101.801 / 41,195.441 | 30,106.921 / 39,982.693 | 25,961.017 / 37,381.899 | **22,690.438 / 40,263.590** |
+| Exact repeat | 0.419 / 0.739 | 0.408 / 0.745 | 0.430 / 0.731 | 0.433 / 0.755 |
+| Identical input | 0.106 / 0.211 | 0.111 / 0.208 | 0.117 / 0.196 | 0.118 / 0.202 |
+
+| 1,000-line p95 | Median of five (µs) | Min–max (µs) |
+|---|---:|---:|
+| Round two | 16,799.138 | 16,457.514–19,423.457 |
+| Previous program | 15,984.967 | 13,331.213–22,972.114 |
+| Annotated initializer | 13,555.651 | 13,109.786–29,889.501 |
+| Canonical boolean (final) | 16,432.962 | 15,371.864–20,028.945 |
+
+- **Reject previous program.** The 1,000-line median changed by only 0.31%, and 3,000-line median was flat. The overlapping 1,000-line p95 ranges and higher worst observed p95 do not justify pinning a prior checker. A separate exploratory allocation sample with the previous program still found 234,622,104 sampled bytes in `createTextWriter ← defaultFor`; compiler reuse did not remove that path.
+- **Reject the contextual shortcut despite its lower median p95.** An extra parity check found an actual behavior change outside the 1,537 edits. Use baseline `interface Item<T> { count: number }\nconst item: Item = { count: 1 };` and add `; active: boolean` after `count: number`. The baseline has no syntax issues, but omits a required type argument; round two returns no hunks, while the shortcut emits an insertion at offset 82. Try this case side by side when revisiting any syntactic subset; using the symbol alone is insufficient.
+- **Keep canonical boolean formatting.** The two large medians fell **12.1% / 24.6%**, and median 1,000-line p95 fell **2.18%**. That p95 result is not a universal guard: the final worst run is 605.488 µs higher, and several small-workload medians and p95s also increased. Even the unaffected 1,000-line parse-only control varied (4,864.837 → 4,623.560 µs median), so the harness cannot assign every small difference to the product change. In separate GC-instrumented runs, 1,000-line p95 increased 17,325.248 → 19,011.302 µs while GC-overlapping samples fell 27/160 → 17/160; tail overlap was 7/9 → 9/9. Do not treat fewer allocations as a guarantee of less tail latency.
+- **Allocation evidence.** Heap sampling uses 16 KiB intervals including allocations later collected by minor/major GC, after 30 warmups for 160 predictions. Profile estimates fell from **1,590,069,696 to 1,047,089,848 bytes** (34.15%); `createTextWriter ← defaultFor` and `typeToTypeNodeWorker ← withContext2` went from 234,159,480 and 180,342,320 bytes to outside the 16 largest stacks. Attribution is sampled and aggregate, not exact allocated or retained heap. The product skips only canonical literals, not general type formatting.
+
+Final production JavaScript: **665,293 raw / 221,466 gzip bytes initial**, unchanged; **3,610,111 raw / 1,035,516 gzip bytes lazy**, +89 / +58 bytes. On the pinned large fixtures the final distinct edit still costs **6,302.509 / 22,690.438 µs** against round one's original 100× budgets of **279.533 / 935.118 µs** (from the historical baseline run). Eliminating even the entire final checker bucket in a conditional percentage calculation would not approach 100×. It is not possible to prove an absolute latency lower bound from sampled stacks or finite benchmarks.
+
+### Final per-hot-spot summary
+
+Shares are sampled CPU-profile duration in separate 1,000-/3,000-line runs of the final source. The table closes the measured engine candidates; it does not claim to measure browser input-to-paint or exhaust all possible designs.
+
+| Hot spot | Final share | Measured decision | Remaining work required for equivalent output |
+|---|---:|---|---|
+| Current parser and change range | 11.67% / 10.78% | Kept incremental TypeScript parsing on localized large edits. Round-two 1,000-line five-run p95 fell 50,981.950 → 20,558.931 µs. | With only two strings, finding the change range can require inspecting the full input; a replaced span still needs TypeScript syntax and offsets. A lexer-only parse is not equivalent to the checker and diagnostic contract. |
+| AST indexing and interface grouping | 7.42% / 9.27% | Kept identity reuse of unchanged statements; 3,000-line A→B screen 53,093.87 → 36,510.12 µs median. | Source order, changed declaration paths, merges, and affected candidate positions still have to be represented, regardless of indexing layout. |
+| Program creation and diagnostics | 1.33% / 0.63% | Rejected old-program retention after direct compiler prototype. | Distinct invalid documents still need the exact syntax count. No public statement-granularity invalidation path in this single-file compiler host. |
+| Checking, binding and object matching | 37.88% / 32.73% | Rejected field-type cache in round two, old program for negligible median payoff, and contextual shortcut for a concrete parity discrepancy. | A change to an interface, a type alias or an enclosing scope can change matches across unrelated-looking statements. The remaining checker must resolve these dependencies rather than infer them solely from syntax identity. |
+| Hunk formatting | 11.39% / 11.18% | Kept canonical boolean fast path; rejected caching context-sensitive defaults indiscriminately. | For N suggestions the API produces N concrete ranges, replacement texts, IDs and reasons. Removing formatting work for context-sensitive enums or generic values must not change those results. |
+| GC and memory churn | 13.56% / 22.16% | Kept allocation reduction above; rejected V8 young-generation tuning as a product fix. | The API allocates results and the compiler owns source/binder state; sampled overhead is runtime- and workload-dependent, not a guaranteed floor in microseconds. |
+| Dispatch, allocation and unclassified work | 9.98% / 8.89% | Kept declaration gates and exact-pair cache; no wholesale trivia-only skip. | Hunks from the original baseline delta must survive a later trivia edit. Result isolation currently requires independent hunk records even on cache hits. |
+| Harness and other sampled time | 6.78% / 4.37% | Excluded from predictor optimization claims. | Includes clock, profiler, runtime and scheduling effects; benchmark differences do not identify browser rendering costs. |
+| Main-thread placement / IPC | Not in the sync profile | Worker still rejected for this synchronous path: 1,000-line median 6,994.015 µs direct vs. 7,839.112 µs worker end-to-end. | Offloading moves work, does not remove it, and needs edit-version and accept/undo synchronization. No browser responsiveness or rendering claim follows from the Node measurements. |

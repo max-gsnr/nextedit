@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('../', import.meta.url))
 const scratch = mkdtempSync(join(homedir(), '.nextedit-perf-'))
 const quick = process.argv.includes('--quick')
+const history = process.argv.includes('--history')
 const repeat = quick ? 1 : 5
 const affinity = process.env.BENCH_CPU
 const predictorPath = 'src/engine/predictor.ts'
@@ -24,13 +25,14 @@ function node(args, env = {}) {
   return run(command, [...prefix, ...args], root, { ...process.env, ...env })
 }
 
-function makeVariant(name, source, patch) {
+function makeVariant(name, source, patch, reverse = false) {
   const dir = join(scratch, name)
   mkdirSync(join(dir, 'src', 'engine'), { recursive: true })
   symlinkSync(join(root, 'node_modules'), join(dir, 'node_modules'), 'junction')
   const file = join(dir, predictorPath)
   copyFileSync(source, file)
-  run('git', ['apply', '--no-index', '--whitespace=nowarn', join(root, 'scripts', 'perf-fixtures', patch + '.patch')], dir)
+  run('git', ['apply', '--no-index', '--whitespace=nowarn', ...(reverse ? ['--reverse'] : []),
+    join(root, 'scripts', 'perf-fixtures', patch + '.patch')], dir)
   return file
 }
 
@@ -51,21 +53,28 @@ try {
     else run('npm', ['run', 'build'])
   }
   const final = join(root, predictorPath)
-  const round1 = makeVariant('round1', final, 'round1')
+  const round2 = makeVariant('round2', final, 'round3-alloc', true)
+  const round1 = makeVariant('round1', round2, 'round1')
   const original = makeVariant('original', round1, 'original')
-  const incremental = makeVariant('incremental', round1, 'incremental')
-  const statementReuse = makeVariant('statement-reuse', round1, 'statement-reuse')
-  const fieldTypes = makeVariant('field-types', final, 'field-types')
-  const variants = { original, round1, incremental, statementReuse, fieldTypes, final }
-  const parity = node(['scripts/bench-parity.mjs', original, ...Object.values(variants).slice(1)])
-  const repeats = { original: repeat, round1: repeat, incremental: quick ? 1 : 3, statementReuse: quick ? 1 : 3, fieldTypes: quick ? 1 : 3, final: repeat }
+  const previous = history ? {
+    original, round1,
+    incremental: makeVariant('incremental', round1, 'incremental'),
+    statementReuse: makeVariant('statement-reuse', round1, 'statement-reuse'),
+    fieldTypes: makeVariant('field-types', round2, 'field-types'),
+  } : {}
+  const programReuse = makeVariant('program-reuse', round2, 'round3-program')
+  const contextualShortcut = makeVariant('contextual-shortcut', round2, 'round3-context')
+  const variants = { ...previous, round2, programReuse, contextualShortcut, final }
+  const parity = node(['scripts/bench-parity.mjs', original, round1,
+    ...Object.entries(variants).filter(([name]) => name !== 'original' && name !== 'round1').map(([, path]) => path)])
+  const repeats = { incremental: quick ? 1 : 3, statementReuse: quick ? 1 : 3, fieldTypes: quick ? 1 : 3 }
   const samples = quick ? '12' : '160'
   const runs = Object.fromEntries(Object.keys(variants).map((name) => [name, []]))
   for (let i = 0; i < repeat; i++) {
     const names = Object.keys(variants)
     if (i % 2) names.reverse()
     for (const name of names) {
-      if (i >= repeats[name]) continue
+      if (i >= (repeats[name] ?? repeat)) continue
       const output = JSON.parse(node(['scripts/bench.mjs'], {
         BENCH_JSON: '1', BENCH_SKIP_BUNDLE: name === 'final' && i === 0 && !quick ? '' : '1',
         BENCH_PREDICTOR: variants[name], BENCH_SAMPLES: samples, BENCH_GC: '', BENCH_ONLY: '',
@@ -73,28 +82,34 @@ try {
       runs[name].push(output)
     }
   }
-  const gc = quick ? undefined : [[], ['--max-semi-space-size=64']].map((flags) => ({
-    flags,
+  const gc = quick ? undefined : [
+    ['round2', round2, []], ['final', final, []],
+    ...(history ? [['round1', round1, []], ['round1', round1, ['--max-semi-space-size=64']]] : []),
+  ].map(([name, path, flags]) => ({
+    name, flags,
     rows: JSON.parse(node([...flags, 'scripts/bench.mjs'], {
-      BENCH_JSON: '1', BENCH_SKIP_BUNDLE: '1', BENCH_PREDICTOR: round1, BENCH_SAMPLES: samples, BENCH_GC: '1', BENCH_ONLY: '',
+      BENCH_JSON: '1', BENCH_SKIP_BUNDLE: '1', BENCH_PREDICTOR: path, BENCH_SAMPLES: samples, BENCH_GC: '1', BENCH_ONLY: '',
     })).rows.filter(({ name }) => name.endsWith('/ prediction')),
   }))
   const worker = quick ? undefined : JSON.parse(node(['scripts/bench-worker.mjs']))
   const phases = quick ? undefined : ['1000', '3000'].map((lines) => JSON.parse(node(['scripts/bench-phases.mjs', lines])))
-  const isolated = quick ? undefined : Object.fromEntries(['original', 'round1', 'final'].map((name) => [
+  const allocations = quick ? undefined : Object.fromEntries([['round2', round2], ['final', final]].map(([name, path]) => [
+    name, JSON.parse(node(['scripts/bench-phases.mjs', '1000', '--alloc'], { BENCH_PREDICTOR: path })),
+  ]))
+  const isolated = quick || !history ? undefined : Object.fromEntries([['original', original], ['round1', round1], ['round2', round2]].map(([name, path]) => [
     name, summarize(Array.from({ length: repeat }, () => JSON.parse(node(['scripts/bench.mjs'], {
-      BENCH_JSON: '1', BENCH_SKIP_BUNDLE: '1', BENCH_PREDICTOR: variants[name],
+      BENCH_JSON: '1', BENCH_SKIP_BUNDLE: '1', BENCH_PREDICTOR: path,
       BENCH_SAMPLES: '400', BENCH_GC: '', BENCH_ONLY: 'Parameter rename',
     })))),
   ]))
-  const counts = runs.original[0].rows.map(({ consumed }) => consumed)
+  const counts = runs.round2[0].rows.map(({ consumed }) => consumed)
   if (Object.values(runs).flat().some((result) => result.rows.some(({ consumed }, i) => consumed !== counts[i]))) {
     throw new Error('Benchmark consumed counts differ')
   }
   console.log(JSON.stringify({
-    node: process.version, affinity, quick, parity,
+    node: process.version, affinity, quick, history, parity,
     summary: Object.fromEntries(Object.entries(runs).map(([name, results]) => [name, summarize(results)])),
-    bundles: runs.final[0].bundles, gc, worker, phases, isolated, runs,
+    bundles: runs.final[0].bundles, gc, worker, phases, allocations, isolated, runs,
   }, null, 2))
 } finally {
   rmSync(scratch, { recursive: true, force: true })

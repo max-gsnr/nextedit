@@ -143,7 +143,11 @@ function defaultFor(type: ts.Type, checker: ts.TypeChecker, location: ts.Node, n
   }
   if (type.isStringLiteral()) return JSON.stringify(type.value)
   if (type.isNumberLiteral()) return String(type.value)
-  if (type.flags & ts.TypeFlags.BooleanLiteral) return checker.typeToString(type)
+  if (type.flags & ts.TypeFlags.BooleanLiteral) {
+    if (type === checker.getFalseType()) return 'false'
+    if (type === checker.getTrueType()) return 'true'
+    return checker.typeToString(type)
+  }
   if (type.flags & ts.TypeFlags.BigIntLiteral) return checker.typeToString(type)
   if (type.flags & ts.TypeFlags.String) return name.toLowerCase() === 'currency' ? '"USD"' : '""'
   if (type.flags & ts.TypeFlags.Number) return '0'
