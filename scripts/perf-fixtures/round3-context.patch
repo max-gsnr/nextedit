@@ -1,0 +1,15 @@
+diff --git a/src/engine/predictor.ts b/src/engine/predictor.ts
+index 21ab4a4..20de4b2 100644
+--- a/src/engine/predictor.ts
++++ b/src/engine/predictor.ts
+@@ -193,6 +193,10 @@ function typeSymbol(node: ts.TypeNode | undefined, checker: ts.TypeChecker): ts.
+ }
+
+ function matchesObject(obj: ts.ObjectLiteralExpression, symbol: ts.Symbol, checker: ts.TypeChecker) {
++  const declaration = obj.parent
++  if (symbol.flags & ts.SymbolFlags.Interface && ts.isVariableDeclaration(declaration) && declaration.initializer === obj
++    && declaration.type && ts.isTypeReferenceNode(declaration.type) && !declaration.type.typeArguments?.length
++    && typeSymbol(declaration.type, checker) === symbol) return true
+   const contextual = checker.getContextualType(obj)
+   if (contextual?.symbol === symbol || contextual?.aliasSymbol === symbol) return true
+   let expression: ts.Expression = obj

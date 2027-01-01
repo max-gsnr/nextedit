@@ -1,0 +1,39 @@
+diff --git a/src/engine/predictor.ts b/src/engine/predictor.ts
+index 21ab4a4..ee2a0ca 100644
+--- a/src/engine/predictor.ts
++++ b/src/engine/predictor.ts
+@@ -54,9 +54,13 @@ function parseCurrent(anchor: string, code: string) {
+ const options = { noLib: true, noResolve: true, target: ts.ScriptTarget.Latest }
+ const libName = 'nextedit-lib.d.ts'
+ const lib = ts.createSourceFile(libName, 'interface Array<T> { length: number; [index: number]: T }\ninterface ReadonlyArray<T> { readonly length: number; readonly [index: number]: T }', ts.ScriptTarget.Latest, true)
++let lastProgram: { anchor: string; program: ts.Program } | undefined
+
+-function programFor(file: ts.SourceFile) {
+-  return ts.createProgram([fileName, libName], options, {
++function programFor(anchor: string, file: ts.SourceFile) {
++  const reuse = file.text.length >= incrementalMinLength
++  const oldProgram = reuse && lastProgram?.anchor === anchor ? lastProgram.program : undefined
++  lastProgram = undefined
++  const program = ts.createProgram([fileName, libName], options, {
+     getSourceFile: (name) => name === fileName ? file : name === libName ? lib : undefined,
+     getDefaultLibFileName: () => '',
+     writeFile: () => {},
+@@ -66,7 +70,9 @@ function programFor(file: ts.SourceFile) {
+     getNewLine: () => '\n',
+     fileExists: (name) => name === fileName || name === libName,
+     readFile: (name) => name === fileName ? file.text : name === libName ? lib.text : undefined,
+-  })
++  }, oldProgram)
++  if (reuse) lastProgram = { anchor, program }
++  return program
+ }
+
+ function collect<T extends ts.Node>(root: ts.Node, predicate: (node: ts.Node) => node is T): T[] {
+@@ -430,6 +436,6 @@ export function predict(anchor: string, code: string): Prediction {
+     return { hunks, parseMs: 0, predictMs: totalMs, totalMs, syntaxIssues: cachedPrediction.syntaxIssues }
+   }
+   const after = parseCurrent(anchor, code)
+-  const program = programFor(after)
++  const program = programFor(anchor, after)
+   const syntaxIssues = program.getSyntacticDiagnostics(after).length
+   const parsed = performance.now()

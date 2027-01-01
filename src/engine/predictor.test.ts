@@ -6,6 +6,12 @@ import { modelEndpoint, OpenAICompatibleProvider, parseModelHunks } from './llmB
 import { applyHunk, predict } from './predictor'
 
 describe('prediction reuse', () => {
+  it.each(['true', 'false'])('inserts the canonical %s literal without altering its spelling', (literal) => {
+    const anchor = 'interface Example { count: number }\nconst object: Example = { count: 1 }'
+    const current = anchor.replace('count: number', `count: number; enabled: ${literal}`)
+    expect(predict(anchor, current).hunks).toMatchObject([{ rule: 'field-added', insert: `, enabled: ${literal}` }])
+  })
+
   it('updates reused statement positions and scope after edits, undo, and syntax recovery on large documents', () => {
     const filler = 'const untouched = 1; // ' + 'x'.repeat(33_000)
     const anchor = [
