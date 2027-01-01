@@ -207,6 +207,12 @@ log(obj.foo, fresh, { foo: fresh });`)
     const edited = noFallthrough.replace(' | "closed"', '')
     expect(applyHunk(edited, predict(noFallthrough, edited).hunks[0])).not.toContain('return false;')
   })
+
+  it.each(['string', 'any', 'unknown', 'Wide'])('preserves existing cases when the union is widened with %s', (wide) => {
+    const before = 'type Wide = string;\ntype Status = "open" | "closed";\nfunction f(status: Status) { switch(status) { case "open": return 1; case "closed": return 2; } }'
+    const after = before.replace('| "closed";', `| ${wide};`)
+    expect(predict(before, after).hunks).toEqual([])
+  })
 })
 
 describe('editor data', () => {

@@ -194,6 +194,11 @@ function isTypeReference(id: ts.Identifier) {
 const stringMembers = (type: ts.TypeNode) => (ts.isUnionTypeNode(type) ? [...type.types] : [type])
   .flatMap((part) => ts.isLiteralTypeNode(part) && ts.isStringLiteral(part.literal) ? [part.literal] : [])
 
+function includesAllStrings(type: ts.Type): boolean {
+  return type.isUnion() ? type.types.some(includesAllStrings)
+    : (type.flags & (ts.TypeFlags.String | ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0
+}
+
 function objectPropertyRange(obj: ts.ObjectLiteralExpression, index: number, code: string) {
   const prop = obj.properties[index]
   const start = prop.getStart()
@@ -431,7 +436,8 @@ export function predict(anchor: string, code: string): Prediction {
       const former = new Set(formerLiterals.map((literal) => literal.text))
       const current = stringMembers(alias.type)
       if (!former.size || !current.length) continue
-      const removed = formerLiterals.filter((literal) => !current.some((member) => member.text === literal.text))
+      const removed = includesAllStrings(checker.getTypeFromTypeNode(alias.type)) ? []
+        : formerLiterals.filter((literal) => !current.some((member) => member.text === literal.text))
       const added = current.filter((literal) => !former.has(literal.text))
       const rename = removed.length === 1 && added.length === 1
         && formerLiterals.indexOf(removed[0]) === current.indexOf(added[0])
