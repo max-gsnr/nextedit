@@ -1,0 +1,149 @@
+import { Annotation, EditorSelection, Prec, RangeSet, StateEffect, StateField, type Range } from '@codemirror/state'
+import { Decoration, EditorView, gutter, GutterMarker, keymap, WidgetType, type DecorationSet } from '@codemirror/view'
+import type { PredictedHunk } from '../engine/predictor'
+
+export interface GhostState {
+  hunks: PredictedHunk[]
+  active: number
+}
+
+export const setGhosts = StateEffect.define<GhostState>()
+export const appliedPrediction = Annotation.define<{ last: boolean }>()
+export const dismissedPrediction = Annotation.define<boolean>()
+
+export const ghostState = StateField.define<GhostState>({
+  create: () => ({ hunks: [], active: 0 }),
+  update(value, transaction) {
+    for (const effect of transaction.effects) if (effect.is(setGhosts)) return effect.value
+    return transaction.docChanged ? { hunks: [], active: 0 } : value
+  },
+})
+
+class GhostText extends WidgetType {
+  constructor(private readonly insert: string) { super() }
+
+  eq(other: GhostText) { return this.insert === other.insert }
+
+  toDOM() {
+    const span = document.createElement('span')
+    span.className = 'cm-ghost-insert'
+    span.textContent = this.insert
+    span.setAttribute('aria-hidden', 'true')
+    return span
+  }
+}
+
+class GhostBadge extends GutterMarker {
+  toDOM() {
+    const span = document.createElement('span')
+    span.textContent = '✦'
+    span.className = 'cm-ghost-badge'
+    return span
+  }
+}
+
+const badge = new GhostBadge()
+const activeLine = Decoration.line({ class: 'cm-ghost-active-line' })
+const addedLine = Decoration.line({ class: 'cm-ghost-related-line' })
+const removal = Decoration.mark({ class: 'cm-ghost-remove' })
+
+const ghostDecorations = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    const next = tr.state.field(ghostState)
+    if (next === tr.startState.field(ghostState)) return value
+    const doc = tr.state.doc
+    const ranges: Range<Decoration>[] = []
+    const lines = new Map<number, boolean>()
+    next.hunks.forEach((hunk, index) => {
+      const line = doc.lineAt(hunk.from)
+      lines.set(line.from, index === next.active || (lines.get(line.from) ?? false))
+      if (hunk.from !== hunk.to) ranges.push(removal.range(hunk.from, hunk.to))
+      if (hunk.insert) {
+        const multiline = hunk.insert.includes('\n')
+        const widget = new GhostText(multiline && hunk.insert.endsWith('\n') ? hunk.insert.slice(0, -1) : hunk.insert)
+        const atLineStart = hunk.from === line.from
+        const block = multiline && atLineStart && hunk.from === hunk.to
+        ranges.push(Decoration.widget({ widget, side: block ? -1 : 1, block }).range(hunk.to))
+      }
+    })
+    for (const [from, active] of lines) ranges.push((active ? activeLine : addedLine).range(from))
+    return Decoration.set(ranges, true)
+  },
+  provide: (field) => EditorView.decorations.from(field),
+})
+
+function gotoHunk(view: EditorView, state: GhostState, index: number) {
+  const hunk = state.hunks[index]
+  if (!hunk) return false
+  view.dispatch({
+    selection: { anchor: hunk.from },
+    effects: [setGhosts.of({ ...state, active: index }), EditorView.scrollIntoView(hunk.from, { y: 'nearest', yMargin: 60 })],
+  })
+  view.focus()
+  return true
+}
+
+export function tabAction(view: EditorView, index?: number) {
+  const state = view.state.field(ghostState)
+  const target = index ?? state.active
+  const hunk = state.hunks[target]
+  if (!hunk) return false
+  const caret = view.state.selection.main.head
+  const doc = view.state.doc
+  if (target !== state.active || (doc.lineAt(caret).number !== hunk.line && (caret < hunk.from || caret > hunk.to))) {
+    return gotoHunk(view, state, target)
+  }
+  if (doc.sliceString(hunk.from, hunk.to) !== hunk.remove) return dismiss(view)
+  const changes = view.state.changes({ from: hunk.from, to: hunk.to, insert: hunk.insert })
+  const nextDoc = changes.apply(doc)
+  const remaining = state.hunks.filter((_, i) => i !== target)
+    .filter((other) => other.from !== hunk.from && (other.to <= hunk.from || other.from >= hunk.to))
+    .map((other) => {
+      const from = changes.mapPos(other.from, 1)
+      const to = changes.mapPos(other.to, -1)
+      return { ...other, from, to, line: nextDoc.lineAt(from).number }
+    })
+  const next = target % Math.max(remaining.length, 1)
+  const pos = remaining[next]?.from ?? hunk.from + hunk.insert.length
+  view.dispatch({
+    changes,
+    selection: EditorSelection.cursor(pos),
+    effects: [setGhosts.of({ hunks: remaining, active: next }), EditorView.scrollIntoView(pos, { y: 'nearest', yMargin: 60 })],
+    annotations: appliedPrediction.of({ last: !remaining.length }),
+    userEvent: 'input.complete',
+  })
+  view.focus()
+  return true
+}
+
+export function cycle(view: EditorView) {
+  const state = view.state.field(ghostState)
+  return state.hunks.length > 0 && gotoHunk(view, state, (state.active + 1) % state.hunks.length)
+}
+
+export function dismiss(view: EditorView) {
+  if (!view.state.field(ghostState).hunks.length) return false
+  view.dispatch({ effects: setGhosts.of({ hunks: [], active: 0 }), annotations: dismissedPrediction.of(true) })
+  view.focus()
+  return true
+}
+
+export const ghostDiffExtension = [
+  ghostState,
+  ghostDecorations,
+  gutter({
+    class: 'cm-ghost-gutter',
+    markers(view) {
+      const state = view.state.field(ghostState)
+      const active = state.hunks[state.active]
+      return active ? RangeSet.of(badge.range(view.state.doc.lineAt(active.from).from)) : RangeSet.empty
+    },
+    initialSpacer: () => badge,
+  }),
+  Prec.highest(keymap.of([
+    { key: 'Tab', run: (view) => tabAction(view) },
+    { key: 'Shift-Tab', run: cycle },
+    { key: 'Escape', run: dismiss },
+  ])),
+]
