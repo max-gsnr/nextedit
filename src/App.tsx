@@ -7,7 +7,8 @@ import { javascript } from '@codemirror/lang-javascript'
 import { appliedPrediction, cycle, dismiss, dismissedPrediction, ghostDiffExtension, ghostState, setGhosts, tabAction, type GhostState } from './editor/ghostDiffExtension'
 import { editorTheme } from './editor/editorTheme'
 import { EditHistory, type Edit } from './engine/editHistory'
-import { DeterministicASTProvider, modelEndpoint, OpenAICompatibleProvider, type ModelSettings } from './engine/llmBackend'
+import { DeterministicASTProvider, modelEndpoint, type ModelSettings } from './engine/llmBackend'
+import { PredictionRequests } from './engine/predictionRequests'
 import type { Prediction } from './engine/predictor'
 import { scenarios, simulateFirstEdit, type Scenario } from './scenarios'
 
@@ -73,6 +74,7 @@ function Workspace({ scenario, index, mode, settings }: { scenario: Scenario; in
   const mount = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView | null>(null)
   const config = useRef({ mode, settings })
+  const refreshEngine = useRef<() => void>(null)
   const [ghosts, setState] = useState<GhostState>(empty)
   const [edits, setEdits] = useState<readonly Edit[]>([])
   const [stats, setStats] = useState<Prediction>()
@@ -80,15 +82,34 @@ function Workspace({ scenario, index, mode, settings }: { scenario: Scenario; in
   const [clean, setClean] = useState(true)
   const [applied, setApplied] = useState(0)
   const [modelStatus, setModelStatus] = useState('AST ready')
-  useLayoutEffect(() => { config.current = { mode, settings } }, [mode, settings])
-
   useLayoutEffect(() => {
     const historyLog = new EditHistory()
+    const requests = new PredictionRequests()
     let anchor = scenario.code
-    let request: AbortController | undefined
     let frame = 0
     let active = true
     let version = 0
+
+    function recompute(code: string, revision: number, started: number, accepted?: { last: boolean }) {
+      if (!active || revision !== version) return
+      const context = { anchor, code, history: historyLog.recent() }
+      const result = ast.predict(context)
+      if (accepted?.last && !result.hunks.length && !result.syntaxIssues) anchor = code
+      function render(prediction: Prediction, status: string) {
+        const caret = editor.state.selection.main.head
+        const retained = accepted ? prediction.hunks.findIndex((hunk) => hunk.from === caret) : -1
+        editor.dispatch({ effects: setGhosts.of({ hunks: prediction.hunks, active: Math.max(retained, 0) }) })
+        setStats(prediction)
+        setModelStatus(status)
+        if (prediction.hunks.length) {
+          cancelAnimationFrame(frame)
+          frame = requestAnimationFrame(() => { if (active && revision === version) setPaintMs(performance.now() - started) })
+        }
+      }
+      const model = !accepted && config.current.mode === 'LLM' ? config.current.settings : undefined
+      void requests.refresh(context, result, model, render, setModelStatus)
+    }
+
     const editor = new EditorView({
       parent: mount.current!,
       state: EditorState.create({
@@ -103,13 +124,13 @@ function Workspace({ scenario, index, mode, settings }: { scenario: Scenario; in
             if (field !== update.startState.field(ghostState)) setState(field)
             if (update.transactions.some((tr) => tr.annotation(dismissedPrediction))) {
               version++
-              request?.abort()
+              requests.cancel()
               setModelStatus('Predictions dismissed')
             }
             if (!update.docChanged) return
             const started = performance.now()
             const revision = ++version
-            request?.abort()
+            requests.cancel()
             cancelAnimationFrame(frame)
             const code = update.state.doc.toString()
             const accepted = update.transactions.map((tr) => tr.annotation(appliedPrediction)).find(Boolean)
@@ -118,50 +139,32 @@ function Workspace({ scenario, index, mode, settings }: { scenario: Scenario; in
             setClean(code === scenario.code)
             if (accepted) setApplied((count) => count + 1)
             if (accepted && !accepted.last && field.hunks[0]?.rule === 'model') return
-            queueMicrotask(() => {
-              if (!active || revision !== version) return
-              const context = { anchor, code, history: historyLog.recent() }
-              const result = ast.predict(context)
-              if (accepted?.last && !result.hunks.length && !result.syntaxIssues) anchor = code
-              function render(prediction: Prediction, source: string) {
-                const caret = editor.state.selection.main.head
-                const retained = accepted ? prediction.hunks.findIndex((hunk) => hunk.from === caret) : -1
-                editor.dispatch({ effects: setGhosts.of({ hunks: prediction.hunks, active: Math.max(retained, 0) }) })
-                setStats(prediction)
-                setModelStatus(source)
-                if (prediction.hunks.length) {
-                  cancelAnimationFrame(frame)
-                  frame = requestAnimationFrame(() => { if (active && revision === version) setPaintMs(performance.now() - started) })
-                }
-              }
-              const configured = config.current.mode === 'LLM' && Boolean(config.current.settings.baseUrl && config.current.settings.model)
-              render(result, result.syntaxIssues ? 'Waiting for valid syntax' : 'Deterministic AST')
-              if (!configured || accepted || code === anchor || result.syntaxIssues) return
-              const selectedSettings = config.current.settings
-              const controller = new AbortController()
-              request = controller
-              setModelStatus('LLM pending · AST preview')
-              void new OpenAICompatibleProvider(selectedSettings).predict(context, controller.signal).then((prediction) => {
-                if (!active || revision !== version || controller.signal.aborted
-                  || config.current.mode !== 'LLM' || config.current.settings !== selectedSettings) return
-                const fromModel = prediction.hunks[0]?.rule === 'model'
-                if (fromModel) render(prediction, 'LLM response')
-                else setModelStatus('AST fallback')
-              })
-            })
+            queueMicrotask(() => recompute(code, revision, started, accepted))
           }),
         ],
       }),
     })
     view.current = editor
+    refreshEngine.current = () => {
+      cancelAnimationFrame(frame)
+      setPaintMs(undefined)
+      recompute(editor.state.doc.toString(), ++version, performance.now())
+    }
     return () => {
       active = false
-      request?.abort()
+      requests.cancel()
       cancelAnimationFrame(frame)
       editor.destroy()
       view.current = null
+      refreshEngine.current = null
     }
   }, [scenario])
+
+  useLayoutEffect(() => {
+    if (config.current.mode === mode && config.current.settings === settings) return
+    config.current = { mode, settings }
+    refreshEngine.current?.()
+  }, [mode, settings])
 
   function tryFirst() {
     const editor = view.current
