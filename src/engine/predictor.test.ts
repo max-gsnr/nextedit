@@ -68,6 +68,21 @@ describe('scenario predictions', () => {
     const { hunks } = predict(before, after)
     expect(hunks.map(({ remove, insert }) => [remove, insert])).toEqual([['old', 'old: fresh'], ['old', 'fresh']])
   })
+
+  it.each(['', '    default: log();\n'])('inserts a case before any existing fallthrough path (default: %j)', (defaultClause) => {
+    const before = `type Status = "open" | "closed";
+function f(status: Status) {
+  switch (status) {
+    case "open":
+    case "closed": log();
+${defaultClause}  }
+}`
+    const after = before.replace('"closed";', '"closed" | "paused";')
+    const result = predict(before, after)
+    expect(result.hunks).toHaveLength(1)
+    expect(applyHunk(after, result.hunks[0])).toContain(
+      '    case "paused":\n      throw new Error("Unhandled status: paused");\n    case "open":\n    case "closed": log();\n' + defaultClause)
+  })
 })
 
 describe('editor data', () => {

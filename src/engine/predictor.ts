@@ -292,7 +292,12 @@ export function predict(anchor: string, code: string): Prediction {
           && ts.isStringLiteral(clause.expression) && clause.expression.text === literal.text))
         if (!missing.length) continue
         const sibling = clauses.find(ts.isCaseClause)
-        const target = clauses.find(ts.isDefaultClause)?.getStart() ?? stmt.caseBlock.end - 1
+        const defaultIndex = clauses.findIndex(ts.isDefaultClause)
+        const preferredIndex = defaultIndex < 0 ? clauses.length : defaultIndex
+        const preceding = clauses[preferredIndex - 1]?.statements.at(-1)
+        const terminates = preceding && (ts.isReturnStatement(preceding) || ts.isThrowStatement(preceding)
+          || ts.isBreakStatement(preceding) || ts.isContinueStatement(preceding))
+        const target = clauses[terminates ? preferredIndex : 0]?.getStart() ?? stmt.caseBlock.end - 1
         const lineStart = code.lastIndexOf('\n', target - 1) + 1
         const ownLine = /^\s*$/.test(code.slice(lineStart, target))
         const indent = sibling ? indentAt(code, sibling.getStart()) : indentAt(code, stmt.getStart()) + '  '
