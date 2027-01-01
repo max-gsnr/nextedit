@@ -1,7 +1,7 @@
 import { Annotation, EditorSelection, Prec, RangeSet, StateEffect, StateField, type Range } from '@codemirror/state'
 import { Decoration, EditorView, gutter, GutterMarker, keymap, WidgetType, type DecorationSet } from '@codemirror/view'
 import { indentLess, indentMore, invertedEffects, isolateHistory, temporarilySetTabFocusMode } from '@codemirror/commands'
-import type { PredictedHunk } from '../engine/predictor'
+import { predict, type PredictedHunk } from '../engine/predictor'
 
 export interface GhostState {
   hunks: PredictedHunk[]
@@ -12,6 +12,15 @@ export const setGhosts = StateEffect.define<GhostState>()
 export const appliedPrediction = Annotation.define<{ last: boolean }>()
 export const dismissedPrediction = Annotation.define<PredictedHunk>()
 const changeAccepted = StateEffect.define<number>()
+const setPredictionBaseline = StateEffect.define<string>()
+
+export const predictionBaseline = StateField.define<string>({
+  create: (state) => state.doc.toString(),
+  update: (baseline, transaction) => {
+    for (const effect of transaction.effects) if (effect.is(setPredictionBaseline)) return effect.value
+    return baseline
+  },
+})
 
 export const acceptedCount = StateField.define<number>({
   create: () => 0,
@@ -114,10 +123,17 @@ export function tabAction(view: EditorView, index?: number) {
     })
   const next = target % Math.max(remaining.length, 1)
   const pos = remaining[next]?.from ?? hunk.from + hunk.insert.length
+  const effects: StateEffect<unknown>[] = [setGhosts.of({ hunks: remaining, active: next }), changeAccepted.of(1),
+    EditorView.scrollIntoView(pos, { y: 'nearest', yMargin: 60 })]
+  if (!remaining.length) {
+    const code = nextDoc.toString()
+    const result = predict(view.state.field(predictionBaseline), code)
+    if (!result.syntaxIssues && !result.hunks.length) effects.push(setPredictionBaseline.of(code))
+  }
   view.dispatch({
     changes,
     selection: EditorSelection.cursor(pos),
-    effects: [setGhosts.of({ hunks: remaining, active: next }), changeAccepted.of(1), EditorView.scrollIntoView(pos, { y: 'nearest', yMargin: 60 })],
+    effects,
     annotations: [appliedPrediction.of({ last: !remaining.length }), isolateHistory.of('full')],
     userEvent: 'input.complete',
   })
@@ -151,7 +167,12 @@ export const ghostDiffExtension = [
   ghostState,
   ghostDecorations,
   acceptedCount,
-  invertedEffects.of((tr) => tr.effects.flatMap((effect) => effect.is(changeAccepted) ? [changeAccepted.of(-effect.value)] : [])),
+  predictionBaseline,
+  invertedEffects.of((tr) => tr.effects.flatMap<StateEffect<unknown>>((effect) => {
+    if (effect.is(changeAccepted)) return [changeAccepted.of(-effect.value)]
+    if (effect.is(setPredictionBaseline)) return [setPredictionBaseline.of(tr.startState.field(predictionBaseline))]
+    return []
+  })),
   gutter({
     class: 'cm-ghost-gutter',
     markers(view) {

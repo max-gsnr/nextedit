@@ -4,7 +4,7 @@ import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutt
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { bracketMatching, indentOnInput } from '@codemirror/language'
 import { javascript } from '@codemirror/lang-javascript'
-import { acceptedCount, appliedPrediction, cycle, dismiss, dismissedPrediction, ghostDiffExtension, ghostState, setGhosts, tabAction, type GhostState } from './editor/ghostDiffExtension'
+import { acceptedCount, appliedPrediction, cycle, dismiss, dismissedPrediction, ghostDiffExtension, ghostState, predictionBaseline, setGhosts, tabAction, type GhostState } from './editor/ghostDiffExtension'
 import { editorTheme } from './editor/editorTheme'
 import { EditHistory, type Edit } from './engine/editHistory'
 import { DeterministicASTProvider, modelEndpoint, type ModelSettings } from './engine/llmBackend'
@@ -85,7 +85,6 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
   useLayoutEffect(() => {
     const historyLog = new EditHistory()
     const requests = new PredictionRequests()
-    const anchor = scenario.code
     let dismissed: PredictedHunk[] = []
     let frame = 0
     let active = true
@@ -93,7 +92,7 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
 
     function recompute(code: string, revision: number, started: number, accepted?: { last: boolean }) {
       if (!active || revision !== version) return
-      const context = { anchor, code, history: historyLog.recent() }
+      const context = { anchor: editor.state.field(predictionBaseline), code, history: historyLog.recent() }
       const result = ast.predict(context)
       function render(prediction: Prediction, status: string) {
         const hunks = prediction.hunks.filter((hunk) => !dismissed.some((item) =>
