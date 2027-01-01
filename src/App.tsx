@@ -1,10 +1,10 @@
-import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { EditorState } from '@codemirror/state'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { Compartment, EditorState } from '@codemirror/state'
 import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { bracketMatching, indentOnInput } from '@codemirror/language'
 import { javascript } from '@codemirror/lang-javascript'
-import { acceptedCount, appliedPrediction, cycle, dismiss, dismissedPrediction, ghostDiffExtension, ghostState, predictionBaseline, setGhosts, tabAction, type GhostState } from './editor/ghostDiffExtension'
+import { acceptedCount, appliedPrediction, cycle, dismiss, dismissedPrediction, ghostDiffExtension, ghostState, predictionBaseline, reseededPrediction, setGhosts, tabAction, type GhostState } from './editor/ghostDiffExtension'
 import { editorTheme } from './editor/editorTheme'
 import { EditHistory, type Edit } from './engine/editHistory'
 import { DeterministicASTProvider, modelEndpoint, type ModelSettings } from './engine/llmBackend'
@@ -85,6 +85,8 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
   useLayoutEffect(() => {
     const historyLog = new EditHistory()
     const requests = new PredictionRequests()
+    const lineWrapping = new Compartment()
+    const narrowScreen = window.matchMedia('(max-width: 480px)')
     let dismissed: PredictedHunk[] = []
     let frame = 0
     let active = true
@@ -119,6 +121,7 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
           lineNumbers(), highlightActiveLineGutter(), highlightActiveLine(), drawSelection(), history(),
           indentOnInput(), bracketMatching(), javascript({ typescript: true }),
           keymap.of([...defaultKeymap, ...historyKeymap]), ghostDiffExtension, editorTheme,
+          lineWrapping.of(narrowScreen.matches ? EditorView.lineWrapping : []),
           EditorView.contentAttributes.of({ 'aria-label': `TypeScript editor for ${scenario.title}`, spellcheck: 'false' }),
           EditorView.updateListener.of((update) => {
             const field = update.state.field(ghostState)
@@ -138,7 +141,9 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
             cancelAnimationFrame(frame)
             const code = update.state.doc.toString()
             const accepted = update.transactions.map((tr) => tr.annotation(appliedPrediction)).find(Boolean)
-            if (accepted) {
+            const indentation = update.transactions.some((tr) => tr.isUserEvent('input.indent') || tr.isUserEvent('delete.dedent'))
+            const allDismissed = indentation && dismissed.length > 0 && !update.startState.field(ghostState).hunks.length
+            if (accepted || indentation) {
               dismissed = dismissed.map((hunk) => ({ ...hunk, from: update.changes.mapPos(hunk.from, 1), to: update.changes.mapPos(hunk.to, -1) }))
             } else dismissed = []
             const action = update.transactions.some((tr) => tr.isUserEvent('undo')) ? 'undo'
@@ -149,12 +154,22 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
             setDirty(code !== scenario.code)
             setApplied(update.state.field(acceptedCount))
             if (!field.hunks.length) setPaintMs(undefined)
+            if (update.transactions.some((tr) => tr.annotation(reseededPrediction))) {
+              setStats(undefined)
+              setModelStatus('AST ready')
+              return
+            }
+            if (allDismissed) return
             if (accepted && !accepted.last && field.hunks[0]?.rule === 'model') return
             queueMicrotask(() => recompute(code, revision, started, accepted))
           }),
         ],
       }),
     })
+    function updateLineWrapping(event: MediaQueryListEvent) {
+      editor.dispatch({ effects: lineWrapping.reconfigure(event.matches ? EditorView.lineWrapping : []) })
+    }
+    narrowScreen.addEventListener('change', updateLineWrapping)
     view.current = editor
     refreshEngine.current = () => {
       dismissed = []
@@ -164,6 +179,7 @@ function Workspace({ scenario, index, mode, settings, setDirty }: { scenario: Sc
     }
     return () => {
       active = false
+      narrowScreen.removeEventListener('change', updateLineWrapping)
       requests.cancel()
       cancelAnimationFrame(frame)
       editor.destroy()
@@ -240,6 +256,16 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false)
   const [dirty, setDirty] = useState(false)
   const scenario = scenarios[index]
+  useEffect(() => {
+    if (!dirty) return
+    function warnBeforeUnload(event: BeforeUnloadEvent) {
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener('beforeunload', warnBeforeUnload)
+    return () => window.removeEventListener('beforeunload', warnBeforeUnload)
+  }, [dirty])
+
   function discardChanges(action: () => void) {
     if (dirty && !window.confirm('Discard edits in this scenario?')) return
     setDirty(false)

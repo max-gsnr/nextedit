@@ -1,6 +1,6 @@
-import { Annotation, EditorSelection, Prec, RangeSet, StateEffect, StateField, type Range } from '@codemirror/state'
+import { Annotation, EditorSelection, EditorState, Prec, RangeSet, StateEffect, StateField, type Range } from '@codemirror/state'
 import { Decoration, EditorView, gutter, GutterMarker, keymap, WidgetType, type DecorationSet } from '@codemirror/view'
-import { indentLess, indentMore, invertedEffects, isolateHistory, temporarilySetTabFocusMode } from '@codemirror/commands'
+import { indentLess, indentMore, invertedEffects, isolateHistory, simplifySelection } from '@codemirror/commands'
 import { predict, type PredictedHunk } from '../engine/predictor'
 
 export interface GhostState {
@@ -13,6 +13,7 @@ export const appliedPrediction = Annotation.define<{ last: boolean }>()
 export const dismissedPrediction = Annotation.define<PredictedHunk>()
 const changeAccepted = StateEffect.define<number>()
 const setPredictionBaseline = StateEffect.define<string>()
+export const reseededPrediction = Annotation.define<boolean>()
 
 export const predictionBaseline = StateField.define<string>({
   create: (state) => state.doc.toString(),
@@ -168,6 +169,20 @@ export const ghostDiffExtension = [
   ghostDecorations,
   acceptedCount,
   predictionBaseline,
+  EditorState.transactionExtender.of((tr) => {
+    if (!tr.docChanged || tr.annotation(appliedPrediction) || tr.isUserEvent('undo') || tr.isUserEvent('redo')) return null
+    let replaced = 0
+    let pastedBlock = false
+    tr.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
+      if (inserted.length) replaced += to - from
+      if (inserted.lines > 3 && tr.isUserEvent('input.paste')) pastedBlock = true
+    })
+    if (!pastedBlock && replaced <= tr.startState.doc.length / 2) return null
+    return {
+      effects: setPredictionBaseline.of(tr.newDoc.toString()),
+      annotations: [reseededPrediction.of(true), isolateHistory.of('full')],
+    }
+  }),
   invertedEffects.of((tr) => tr.effects.flatMap<StateEffect<unknown>>((effect) => {
     if (effect.is(changeAccepted)) return [changeAccepted.of(-effect.value)]
     if (effect.is(setPredictionBaseline)) return [setPredictionBaseline.of(tr.startState.field(predictionBaseline))]
@@ -185,6 +200,9 @@ export const ghostDiffExtension = [
   Prec.highest(keymap.of([
     { key: 'Tab', run: (view) => tabAction(view) || indentMore(view) },
     { key: 'Shift-Tab', run: (view) => cycle(view) || indentLess(view) },
-    { key: 'Escape', run: (view) => dismiss(view) || temporarilySetTabFocusMode(view) },
+    { key: 'Escape', run: (view) => {
+      if (!dismiss(view)) simplifySelection(view)
+      return true
+    } },
   ])),
 ]
