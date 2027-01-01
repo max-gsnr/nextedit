@@ -28,6 +28,10 @@ export function modelEndpoint(baseUrl: string) {
   return url
 }
 
+function splitsSurrogatePair(code: string, offset: number) {
+  return /[\uD800-\uDBFF]/.test(code[offset - 1] ?? '') && /[\uDC00-\uDFFF]/.test(code[offset] ?? '')
+}
+
 export function parseModelHunks(content: string, code: string): PredictedHunk[] {
   const result: unknown = JSON.parse(content)
   if (!result || typeof result !== 'object' || !('hunks' in result) || !Array.isArray(result.hunks) || result.hunks.length > 12) {
@@ -38,7 +42,8 @@ export function parseModelHunks(content: string, code: string): PredictedHunk[] 
     const { from, to, insert, remove, reason } = value as Record<string, unknown>
     if (typeof from !== 'number' || typeof to !== 'number' || !Number.isInteger(from) || !Number.isInteger(to)
       || from < 0 || from > to || to > code.length || typeof insert !== 'string' || insert.length > 5000
-      || typeof reason !== 'string' || typeof remove !== 'string' || code.slice(from, to) !== remove || remove === insert) {
+      || typeof reason !== 'string' || typeof remove !== 'string' || code.slice(from, to) !== remove || remove === insert
+      || splitsSurrogatePair(code, from) || splitsSurrogatePair(code, to) || /[\uD800-\uDFFF]/u.test(insert)) {
       throw new Error('Invalid or stale hunk.')
     }
     return {

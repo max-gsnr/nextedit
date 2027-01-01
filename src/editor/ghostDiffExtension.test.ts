@@ -5,7 +5,7 @@ import { beforeAll, expect, it, vi } from 'vitest'
 import { predict } from '../engine/predictor'
 import { loadPredictor } from '../engine/predictorLoader'
 import { scenarios, simulateFirstEdit } from '../scenarios'
-import { acceptedCount, dismiss, ghostDiffExtension, ghostState, predictionBaseline, setGhosts, tabAction, visiblePredictions } from './ghostDiffExtension'
+import { acceptedCount, dismiss, ghostDiffExtension, ghostState, predictionBaseline, redoWithPredictionCaret, setGhosts, tabAction, visiblePredictions } from './ghostDiffExtension'
 
 beforeAll(loadPredictor)
 
@@ -22,6 +22,31 @@ it.each(['\n', '\r\n'])('places the caret after a model insertion at EOF (line s
   expect(tabAction(view as unknown as EditorView)).toBe(true)
   expect(view.state.doc.toString()).toBe(doc + '\n// x')
   expect(view.state.selection.main.head).toBe(view.state.doc.length)
+})
+
+it('restores the accepted caret on repeated redo of a multiline replacement', () => {
+  const view = {
+    state: EditorState.create({ doc: 'é🚀\nx', extensions: [history(), ghostDiffExtension] }),
+    dispatch(spec: TransactionSpec | Transaction) {
+      view.state = (spec instanceof Transaction ? spec : view.state.update(spec)).state
+    },
+    focus() {},
+  }
+  const editor = view as unknown as EditorView
+  const hunk = { id: 'model', line: 1, from: 0, to: 4, insert: '𝔘\r\n中\r\n',
+    remove: 'é🚀\n', reason: 'Replace first line', rule: 'model', confidence: 1 } as const
+  view.dispatch({ effects: setGhosts.of({ hunks: [hunk], active: 0 }) })
+  expect(tabAction(editor)).toBe(true)
+  expect(view.state.doc.toString()).toBe('𝔘\n中\nx')
+  expect(view.state.selection.main.head).toBe(5)
+  for (let i = 0; i < 2; i++) {
+    expect(undo(editor)).toBe(true)
+    expect(view.state.doc.toString()).toBe('é🚀\nx')
+    expect(view.state.selection.main.head).toBe(0)
+    expect(redoWithPredictionCaret(editor)).toBe(true)
+    expect(view.state.doc.toString()).toBe('𝔘\n中\nx')
+    expect(view.state.selection.main.head).toBe(5)
+  }
 })
 
 it.each([0, 1])('keeps hunk %i dismissed when a later accept is undone and redone', (dismissedIndex) => {

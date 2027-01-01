@@ -210,12 +210,23 @@ function typeSymbol(node: ts.TypeNode | undefined, checker: ts.TypeChecker): ts.
   return node && ts.isTypeReferenceNode(node) ? checker.getSymbolAtLocation(node.typeName) : undefined
 }
 
-function matchesObject(obj: ts.ObjectLiteralExpression, symbol: ts.Symbol, checker: ts.TypeChecker) {
+function matchesObject(
+  obj: ts.ObjectLiteralExpression, symbol: ts.Symbol, checker: ts.TypeChecker,
+  added: ts.PropertySignature[], removed: ts.PropertySignature[],
+) {
   const contextual = checker.getContextualType(obj)
   if (contextual?.symbol === symbol || contextual?.aliasSymbol === symbol) return true
   let expression: ts.Expression = obj
   while (ts.isParenthesizedExpression(expression.parent)) expression = expression.parent
   if (!ts.isArrayLiteralExpression(expression.parent)) return false
+  if (contextual?.isIntersection()) {
+    const matches = (part: ts.Type) => part.symbol === symbol || part.aliasSymbol === symbol
+    if (contextual.types.some(matches) && contextual.types.every((part) => {
+      if (matches(part)) return true
+      const conflicts = (field: ts.PropertySignature) => checker.getPropertyOfType(part, nameOf(field.name)!)
+      return !checker.getIndexInfosOfType(part).length && !added.some(conflicts) && !removed.some(conflicts)
+    })) return true
+  }
   expression = expression.parent
   while (ts.isParenthesizedExpression(expression.parent)) expression = expression.parent
   const parent = expression.parent
@@ -512,7 +523,7 @@ export function predict(anchor: string, code: string): Prediction {
       const removedNames = new Set(removed.map((field) => nameOf(field.name)))
       const newName = rename ? nameOf(added[0].name) : undefined
       for (const obj of currentIndex.objects) {
-        if (!matchesObject(obj, symbol, checker)) continue
+        if (!matchesObject(obj, symbol, checker, added, removed)) continue
         if (rename) {
           const oldName = nameOf(removed[0].name)
           const key = obj.properties.find((prop) => prop.name && nameOf(prop.name) === oldName)
