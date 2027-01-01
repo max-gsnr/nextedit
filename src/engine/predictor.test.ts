@@ -72,6 +72,19 @@ function typeErrors(code: string) {
 }
 
 describe('accepted AST predictions on custom TypeScript', () => {
+  it.each(['Array', 'ReadonlyArray'])('matches a globally augmented standard %s', (name) => {
+    const anchor = [
+      'export {};',
+      `declare global { interface ${name}<T> { 0: T & { note?: string } } }`,
+      'interface Item { count: number }',
+      `const items: ${name}<Item> = [{ count: 1 }];`,
+    ].join('\n')
+    const code = anchor.replace('count: number', 'count: number; active: boolean')
+    const { hunks } = predict(anchor, code)
+    expect(hunks).toMatchObject([{ line: 4, insert: ', active: false' }])
+    expect(typeErrors([...hunks].reverse().reduce(applyHunk, code))).toEqual([])
+  })
+
   it.each(['Array', 'ReadonlyArray'])('does not confuse a shadowed %s with the standard array type', (name) => {
     const anchor = [
       'export {};',

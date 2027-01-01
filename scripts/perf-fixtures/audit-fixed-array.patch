@@ -1,11 +1,10 @@
 diff --git a/src/engine/predictor.ts b/src/engine/predictor.ts
-index 76b1df1..2981c42 100644
 --- a/src/engine/predictor.ts
 +++ b/src/engine/predictor.ts
 @@ -219,5 +219,6 @@ function matchesObject(obj: ts.ObjectLiteralExpression, symbol: ts.Symbol, check
    return !!annotation && (ts.isArrayTypeNode(annotation)
      ? typeSymbol(annotation.elementType, checker) === symbol
      : ts.isTypeReferenceNode(annotation) && /^(Readonly)?Array$/.test(annotation.typeName.getText())
-+      && typeSymbol(annotation, checker)?.declarations?.every((declaration) => declaration.getSourceFile() === lib)
++      && typeSymbol(annotation, checker)?.declarations?.some((declaration) => declaration.getSourceFile() === lib)
        && typeSymbol(annotation.typeArguments?.[0], checker) === symbol)
  }

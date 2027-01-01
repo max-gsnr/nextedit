@@ -233,7 +233,7 @@ function matchesObject(obj: ts.ObjectLiteralExpression, symbol: ts.Symbol, check
   return !!annotation && (ts.isArrayTypeNode(annotation)
     ? typeSymbol(annotation.elementType, checker) === symbol
     : ts.isTypeReferenceNode(annotation) && /^(Readonly)?Array$/.test(annotation.typeName.getText())
-      && typeSymbol(annotation, checker)?.declarations?.every((declaration) => declaration.getSourceFile() === lib)
+      && typeSymbol(annotation, checker)?.declarations?.some((declaration) => declaration.getSourceFile() === lib)
       && typeSymbol(annotation.typeArguments?.[0], checker) === symbol)
 }
 
