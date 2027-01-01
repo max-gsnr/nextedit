@@ -24,7 +24,7 @@ export class PredictionRequests {
     const controller = new AbortController()
     this.pending = controller
     render(fallback, 'LLM pending · AST preview')
-    const prediction = await new OpenAICompatibleProvider(model).predict(context, controller.signal)
+    const prediction = await new OpenAICompatibleProvider(model).predict(context, controller.signal, fallback)
     if (controller.signal.aborted) return
     this.pending = undefined
     if (prediction.source === 'model') render(prediction, 'LLM response')

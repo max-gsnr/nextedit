@@ -5,6 +5,31 @@ import { EditHistory } from './editHistory'
 import { modelEndpoint, OpenAICompatibleProvider, parseModelHunks } from './llmBackend'
 import { applyHunk, predict } from './predictor'
 
+describe('prediction reuse', () => {
+  it('serves exact repeats without exposing cached hunks and invalidates on either input', () => {
+    const anchor = 'interface Item { count: number }\nconst item: Item = { count: 1 };'
+    const code = anchor.replace('count: number', 'count: number; active: boolean')
+    const first = predict(anchor, code)
+    expect(first.hunks).toHaveLength(1)
+    const expected = { ...first.hunks[0] }
+    first.hunks[0].insert = 'mutated by caller'
+    first.hunks.pop()
+    expect(predict(anchor, code)).toMatchObject({ hunks: [expected], parseMs: 0, syntaxIssues: 0 })
+    expect(predict(code + '\n', code).hunks).toEqual([])
+    expect(predict(anchor, anchor + ' // no declaration change').hunks).toEqual([])
+    expect(predict(anchor, code).hunks).toEqual([expected])
+  })
+
+  it('keeps syntax errors on cache hits and resumes prediction when the edit is repaired', () => {
+    const anchor = 'function read(value: number) { return value }'
+    const code = 'function read(amount: number) { return value'
+    const invalid = predict(anchor, code)
+    expect(invalid.syntaxIssues).toBeGreaterThan(0)
+    expect(predict(anchor, code)).toMatchObject({ hunks: [], syntaxIssues: invalid.syntaxIssues, parseMs: 0 })
+    expect(predict(anchor, code + ' }').hunks).toMatchObject([{ insert: 'amount' }])
+  })
+})
+
 function typeErrors(code: string) {
   const name = 'custom.ts'
   const options = { target: ts.ScriptTarget.ESNext, strict: true, noEmit: true, types: [] }

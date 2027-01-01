@@ -1,5 +1,6 @@
 import type { Edit } from './editHistory'
-import { predict, type PredictedHunk, type Prediction } from './predictor'
+import type { PredictedHunk, Prediction } from './predictor'
+import { loadPredictor, readyPredictor } from './predictorLoader'
 
 export interface PredictionContext {
   anchor: string
@@ -9,12 +10,6 @@ export interface PredictionContext {
 
 export interface PredictionProvider {
   predict(context: PredictionContext, signal?: AbortSignal): Prediction | Promise<Prediction>
-}
-
-export class DeterministicASTProvider implements PredictionProvider {
-  predict({ anchor, code }: PredictionContext) {
-    return predict(anchor, code)
-  }
 }
 
 export interface ModelSettings {
@@ -61,9 +56,10 @@ export function parseModelHunks(content: string, code: string): PredictedHunk[] 
 export class OpenAICompatibleProvider implements PredictionProvider {
   constructor(private settings: ModelSettings) {}
 
-  async predict(context: PredictionContext, signal?: AbortSignal): Promise<Prediction & { source: 'ast' | 'model' }> {
+  async predict(context: PredictionContext, signal?: AbortSignal, preview?: Prediction): Promise<Prediction & { source: 'ast' | 'model' }> {
     const start = performance.now()
-    const fallback = { ...new DeterministicASTProvider().predict(context), source: 'ast' as const }
+    const ast = preview ?? (readyPredictor() ?? await loadPredictor())(context.anchor, context.code)
+    const fallback = { ...ast, source: 'ast' as const }
     if (!this.settings.baseUrl || !this.settings.model || context.code === context.anchor || fallback.syntaxIssues) return fallback
     try {
       const res = await fetch(modelEndpoint(this.settings.baseUrl), {
@@ -88,7 +84,7 @@ export class OpenAICompatibleProvider implements PredictionProvider {
       const content = data.choices?.[0]?.message?.content
       if (typeof content !== 'string') return fallback
       const hunks = parseModelHunks(content, context.code)
-      const totalMs = performance.now() - start
+      const totalMs = performance.now() - start + (preview?.totalMs ?? 0)
       return { ...fallback, source: 'model' as const, hunks, predictMs: totalMs - fallback.parseMs, totalMs }
     } catch {
       return fallback

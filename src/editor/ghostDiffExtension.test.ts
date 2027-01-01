@@ -1,10 +1,13 @@
 import { history, redo, undo } from '@codemirror/commands'
 import { EditorState, Transaction, type TransactionSpec } from '@codemirror/state'
 import { keymap, type EditorView } from '@codemirror/view'
-import { expect, it, vi } from 'vitest'
+import { beforeAll, expect, it, vi } from 'vitest'
 import { predict } from '../engine/predictor'
+import { loadPredictor } from '../engine/predictorLoader'
 import { scenarios, simulateFirstEdit } from '../scenarios'
 import { acceptedCount, dismiss, ghostDiffExtension, ghostState, predictionBaseline, setGhosts, tabAction, visiblePredictions } from './ghostDiffExtension'
+
+beforeAll(loadPredictor)
 
 it.each([0, 1])('keeps hunk %i dismissed when a later accept is undone and redone', (dismissedIndex) => {
   const scenario = scenarios[0]
